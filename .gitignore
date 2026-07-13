@@ -51,6 +51,13 @@ data/
 # Live working config (personal settings) — see config/settings.example.json
 config/settings.json
 
+# Internal planning/journal docs (personal notes, task-tracker IDs, LAN hosts —
+# not user-facing tool documentation)
+PLAN.md
+PROJECT.md
+vision-support-plan.md
+docs/
+
 # Caches
 .uv-cache/
 unsloth_compiled_cache/
