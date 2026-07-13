@@ -1,0 +1,18 @@
+# Docker Compose Override for Mac/CPU builds
+# Usage: docker-compose -f docker-compose.yml -f docker-compose.override.mac.yml up
+
+version: "3.8"
+
+services:
+  auto-sft:
+    build:
+      args:
+        - BASE_IMAGE=python:3.11-slim
+    # Remove GPU reservation for Mac/CPU
+    deploy:
+      resources:
+        reservations:
+          devices: []
+    # Use MPS on Mac or CPU
+    environment:
+      - AUTO_SFT_DEVICE=mps

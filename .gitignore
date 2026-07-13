@@ -1,0 +1,71 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments
+venv/
+ENV/
+env/
+.venv/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Model outputs
+runs/
+best_configs/
+finetuned/
+*.bin
+*.safetensors
+*.gguf
+*.zip
+
+# Training data (proprietary/large — not meant for the public repo)
+data/
+
+# Live working config (personal settings) — see config/settings.example.json
+config/settings.json
+
+# Caches
+.uv-cache/
+unsloth_compiled_cache/
+
+# Logs
+*.log
+
+# Environment
+.env
+.env.local
+
+# Local Claude Code settings (machine-specific permissions, not shared config)
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+
+# OS
+.DS_Store
+Thumbs.db

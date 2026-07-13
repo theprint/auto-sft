@@ -1,0 +1,1111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Auto-SFT · Configuration</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #1a1a1a;
+            color: #e0e0e0;
+            min-height: 100vh;
+            padding: 24px 20px;
+        }
+        .container { max-width: 960px; margin: 0 auto; }
+
+        /* Navigation */
+        .nav {
+            display: flex;
+            align-items: center;
+            margin-bottom: 28px;
+            padding-bottom: 14px;
+            border-bottom: 1px solid #2e2e2e;
+        }
+        .nav-brand {
+            font-family: ui-monospace, 'SFMono-Regular', Consolas, monospace;
+            font-size: 14px;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            margin-right: 28px;
+            user-select: none;
+            flex-shrink: 0;
+        }
+        .nav-brand .brand-auto { color: #666; font-weight: 400; }
+        .nav-brand .brand-sft  { color: #f97316; }
+        body.light .nav-brand .brand-auto { color: #8aac9a; }
+        body.light .nav-brand .brand-sft  { color: #0d9488; }
+        .nav a {
+            color: #f97316;
+            text-decoration: none;
+            font-size: 14px;
+            font-weight: 500;
+            margin-right: 24px;
+            opacity: 0.6;
+            transition: opacity 0.2s;
+        }
+        .nav a:hover { opacity: 1; }
+        .nav a[aria-current="page"] {
+            opacity: 1;
+            font-weight: 700;
+            border-bottom: 2px solid #f97316;
+            padding-bottom: 2px;
+        }
+
+        h1 {
+            font-size: 22px;
+            font-weight: 700;
+            color: #fff;
+            margin-bottom: 24px;
+            letter-spacing: -0.3px;
+        }
+
+        /* Controls bar */
+        .controls {
+            background: #242424;
+            border: 1px solid #2e2e2e;
+            border-radius: 10px;
+            padding: 16px 20px;
+            margin-bottom: 20px;
+            display: flex;
+            align-items: center;
+            gap: 14px;
+        }
+        .status-indicator {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background: #555;
+            flex-shrink: 0;
+        }
+        .status-indicator.running {
+            background: #f97316;
+            animation: pulse 1.2s infinite;
+        }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.4; }
+        }
+        .status-text { flex: 1; font-size: 14px; color: #aaa; }
+
+        /* Section cards */
+        .section {
+            background: #242424;
+            border: 1px solid #2e2e2e;
+            border-radius: 10px;
+            padding: 20px;
+            margin-bottom: 16px;
+        }
+        .section h2 {
+            color: #fff;
+            font-size: 14px;
+            font-weight: 600;
+            margin-bottom: 16px;
+            padding-bottom: 10px;
+            border-bottom: 1px solid #2e2e2e;
+            letter-spacing: -0.1px;
+        }
+
+        /* Form elements */
+        .form-group { margin-bottom: 14px; }
+        .form-group:last-child { margin-bottom: 0; }
+        .form-group label {
+            display: block;
+            font-size: 12px;
+            color: #777;
+            margin-bottom: 5px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+        .form-group input,
+        .form-group select,
+        .form-group textarea {
+            width: 100%;
+            padding: 9px 12px;
+            background: #1e1e1e;
+            border: 1px solid #333;
+            border-radius: 6px;
+            color: #e0e0e0;
+            font-size: 14px;
+            transition: border-color 0.15s;
+        }
+        .form-group input:focus,
+        .form-group select:focus,
+        .form-group textarea:focus {
+            border-color: #f97316;
+            outline: none;
+        }
+        .form-group small {
+            display: block;
+            font-size: 11px;
+            color: #555;
+            margin-top: 4px;
+        }
+
+        /* Criteria description */
+        #criteria-description {
+            font-size: 12px;
+            color: #888;
+            margin-top: 7px;
+            line-height: 1.5;
+            min-height: 1.5em;
+            padding: 0 2px;
+        }
+
+        .form-row {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 14px;
+        }
+        @media (max-width: 600px) {
+            .form-row { grid-template-columns: 1fr; }
+        }
+
+        /* Buttons */
+        .btn {
+            border: none;
+            color: #fff;
+            padding: 10px 20px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 500;
+            margin-right: 8px;
+            transition: background 0.15s;
+        }
+        .btn-primary { background: #f97316; }
+        .btn-primary:hover { background: #ea6c0a; }
+        .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+        .btn-stop { background: #7f1d1d; }
+        .btn-stop:hover { background: #991b1b; }
+        .btn-stop:disabled { opacity: 0.5; cursor: not-allowed; }
+
+        /* Inline stop notice — sits right under the stop button */
+        .stop-notice {
+            display: none;
+            margin-top: 10px;
+            padding: 9px 14px;
+            background: #2d1a0a;
+            border: 1px solid #92400e;
+            border-radius: 6px;
+            font-size: 13px;
+            color: #fb923c;
+        }
+        /* Inline start error — sits right under the controls bar */
+        .start-error {
+            display: none;
+            margin-top: 10px;
+            padding: 9px 14px;
+            background: #3b0d0d;
+            border: 1px solid #7f1d1d;
+            border-radius: 6px;
+            font-size: 13px;
+            color: #fca5a5;
+        }
+        .btn-secondary { background: #2e2e2e; border: 1px solid #3a3a3a; color: #ccc; }
+        .btn-secondary:hover { background: #3a3a3a; color: #fff; }
+
+        /* Status flash */
+        .status-flash {
+            padding: 10px 14px;
+            border-radius: 6px;
+            margin-top: 14px;
+            display: none;
+            font-size: 14px;
+        }
+        .status-flash.success { background: #14381a; border: 1px solid #166534; color: #86efac; display: block; }
+        .status-flash.error { background: #3b0d0d; border: 1px solid #7f1d1d; color: #fca5a5; display: block; }
+
+        /* File browser */
+        .file-browser { margin-bottom: 14px; }
+        .file-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; min-height: 36px; }
+        .file-item {
+            display: flex; align-items: center; gap: 10px;
+            background: #1e1e1e; border-radius: 6px; padding: 8px 12px;
+            border: 1px solid #2e2e2e;
+        }
+        .file-item .file-name { flex: 1; font-size: 13px; font-family: 'SF Mono', 'Fira Code', monospace; color: #ccc; }
+        .file-item .file-size { font-size: 11px; color: #555; }
+        .file-item .use-btn {
+            background: #1c2e1c; border: 1px solid #2d4a2d; color: #86efac;
+            padding: 3px 10px; border-radius: 4px; cursor: pointer; font-size: 12px;
+            transition: background 0.15s;
+        }
+        .file-item .use-btn:hover { background: #2d4a2d; }
+        .file-item .use-btn.eval { background: #1c2030; border-color: #2d3a5e; color: #93c5fd; }
+        .file-item .use-btn.eval:hover { background: #2d3a5e; }
+        .upload-zone {
+            border: 2px dashed #333; border-radius: 6px; padding: 18px;
+            text-align: center; cursor: pointer; transition: all 0.2s; color: #555; font-size: 13px;
+        }
+        .upload-zone:hover, .upload-zone.drag-over { border-color: #f97316; color: #f97316; background: #1f1510; }
+        .upload-zone input { display: none; }
+        .upload-progress { margin-top: 7px; font-size: 12px; color: #777; }
+        .no-files { color: #444; font-size: 13px; font-style: italic; padding: 6px 0; }
+
+        /* Inner nested section */
+        .inner-section {
+            background: #1e1e1e;
+            border: 1px solid #2a2a2a;
+            border-radius: 8px;
+            padding: 16px;
+            margin-bottom: 14px;
+        }
+        .inner-section h2 {
+            font-size: 13px;
+            border-bottom-color: #2a2a2a;
+            margin-bottom: 12px;
+            color: #bbb;
+        }
+
+        .form-actions { margin-top: 20px; }
+
+        /* ── Criterion preview ─────────────────────────────────────────── */
+        .criterion-bar {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 8px;
+        }
+        .criterion-bar .criterion-label {
+            font-size: 12px;
+            color: #777;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+        .btn-gen {
+            background: #1c1c2e;
+            border: 1px solid #383860;
+            color: #a5b4fc;
+            padding: 4px 12px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 12px;
+            transition: all 0.15s;
+        }
+        .btn-gen:hover { background: #383860; color: #c4b5fd; }
+        .btn-gen:disabled { opacity: 0.5; cursor: not-allowed; }
+        .btn-clear-crit {
+            background: none;
+            border: none;
+            color: #555;
+            font-size: 12px;
+            cursor: pointer;
+            padding: 4px 6px;
+            text-decoration: underline;
+        }
+        .btn-clear-crit:hover { color: #f97316; }
+        .criterion-status {
+            font-size: 12px;
+            color: #666;
+            margin-left: 4px;
+        }
+        .criterion-status.ok  { color: #4ade80; }
+        .criterion-status.err { color: #f87171; }
+        #criterionTextarea {
+            width: 100%;
+            min-height: 220px;
+            padding: 10px 12px;
+            background: #1e1e1e;
+            border: 1px solid #333;
+            border-radius: 6px;
+            color: #e0e0e0;
+            font-size: 13px;
+            font-family: 'SF Mono', 'Fira Code', 'Consolas', monospace;
+            line-height: 1.55;
+            resize: vertical;
+            transition: border-color 0.15s;
+        }
+        #criterionTextarea:focus { border-color: #f97316; outline: none; }
+        #criterionTextarea.has-content { border-color: #555; }
+        .criterion-hint {
+            font-size: 11px;
+            color: #555;
+            margin-top: 6px;
+            line-height: 1.5;
+        }
+
+        /* ── Theme toggle ──────────────────────────────────────────────── */
+        .theme-toggle {
+            margin-left: auto;
+            background: none;
+            border: 1px solid #3a3a3a;
+            color: #555;
+            padding: 4px 10px;
+            border-radius: 20px;
+            cursor: pointer;
+            font-size: 13px;
+            transition: all 0.15s;
+            line-height: 1.4;
+            white-space: nowrap;
+        }
+        .theme-toggle:hover { border-color: #f97316; color: #f97316; }
+
+        /* ── Light / Tropical mode overrides ──────────────────────────── */
+        body.light {
+            background: linear-gradient(160deg, #e8f8f0 0%, #fef9f0 60%, #f0f8f4 100%);
+            color: #0d2018;
+        }
+        body.light .theme-toggle { border-color: #b8d8c8; color: #609878; }
+        body.light .theme-toggle:hover { border-color: #0d9488; color: #0d9488; }
+        body.light .nav { border-bottom-color: #b8d8c8; }
+        body.light .nav a { color: #0d9488; }
+        body.light .nav a[aria-current="page"] { border-bottom-color: #0d9488; }
+        body.light h1 { color: #061410; }
+        body.light .controls { background: #f5fdf9; border-color: #b8d8c8; }
+        body.light .status-indicator { background: #80b898; }
+        body.light .status-indicator.running { background: #0d9488; }
+        body.light .status-text { color: #407058; }
+        body.light .section { background: #ffffff; border-color: #b8d8c8; box-shadow: 0 1px 3px rgba(0,30,20,.06); }
+        body.light .section h2 { color: #061410; border-bottom-color: #c8e8d8; }
+        body.light .form-group label { color: #407058; }
+        body.light .form-group input,
+        body.light .form-group select,
+        body.light .form-group textarea {
+            background: #f0faf6; border-color: #a8d8c0; color: #0d2018;
+        }
+        body.light .form-group input:focus,
+        body.light .form-group select:focus,
+        body.light .form-group textarea:focus { border-color: #0d9488; }
+        body.light .form-group small { color: #609878; }
+        body.light .form-group small a { color: #0d9488; }
+        body.light #criteria-description { color: #507868; }
+        body.light input[type=checkbox] { accent-color: #0d9488; }
+        body.light .btn { color: #fff; }
+        body.light .btn-primary { background: #0d9488; }
+        body.light .btn-primary:hover { background: #0f766e; }
+        body.light .btn-stop { background: #be123c; }
+        body.light .btn-stop:hover { background: #9f1239; }
+        body.light .stop-notice { background: #fffbeb; border-color: #fbbf24; color: #b45309; }
+        body.light .start-error { background: #fee2e2; border-color: #fca5a5; color: #b91c1c; }
+        body.light .btn-secondary { background: #f0faf6; border-color: #a8d8c0; color: #284838; }
+        body.light .btn-secondary:hover { background: #c8ead8; color: #0d2018; }
+        body.light .status-flash.success { background: #dcfce7; border-color: #86efac; color: #166534; }
+        body.light .status-flash.error { background: #fee2e2; border-color: #fca5a5; color: #b91c1c; }
+        body.light .file-item { background: #f0faf6; border-color: #b8d8c8; }
+        body.light .file-item .file-name { color: #1a3828; }
+        body.light .file-item .file-size { color: #609878; }
+        body.light .file-item .use-btn { background: #dcfce7; border-color: #86efac; color: #166534; }
+        body.light .file-item .use-btn.eval { background: #dbeafe; border-color: #93c5fd; color: #1d4ed8; }
+        body.light .upload-zone { border-color: #a8d8c0; color: #609878; }
+        body.light .upload-zone:hover,
+        body.light .upload-zone.drag-over { border-color: #0d9488; color: #0d9488; background: #ccfbf1; }
+        body.light .no-files { color: #80b898; }
+        body.light .inner-section { background: #f0faf6; border-color: #c0e0d0; }
+        body.light .inner-section h2 { color: #407058; border-bottom-color: #c0e0d0; }
+        body.light .upload-progress { color: #409068; }
+        body.light .criterion-bar .criterion-label { color: #407058; }
+        body.light .btn-gen { background: #e8f0fe; border-color: #a5b4fc; color: #4338ca; }
+        body.light .btn-gen:hover { background: #c7d2fe; }
+        body.light .btn-clear-crit { color: #80b898; }
+        body.light .btn-clear-crit:hover { color: #0d9488; }
+        body.light .criterion-status { color: #80b898; }
+        body.light .criterion-status.ok  { color: #059669; }
+        body.light .criterion-status.err { color: #dc2626; }
+        body.light #criterionTextarea {
+            background: #f0faf6; border-color: #a8d8c0; color: #0d2018;
+        }
+        body.light #criterionTextarea.has-content { border-color: #0d9488; }
+        body.light .criterion-hint { color: #80b898; }
+
+        /* GGUF export & upload toggles */
+        .gguf-toggle { display: flex; align-items: center; gap: 8px; font-size: 14px; color: #ccc; cursor: pointer; margin-bottom: 12px; }
+        .gguf-toggle input[type=checkbox] { accent-color: #f97316; width: 15px; height: 15px; cursor: pointer; }
+        .gguf-options { display: none; }
+        .gguf-options.visible { display: block; }
+        /* Visual disabled state for sections that depend on finetuning being enabled */
+        .section-muted { opacity: 0.38; pointer-events: none; user-select: none; transition: opacity 0.2s; }
+        /* Upload fields dimmed when upload toggle is off */
+        .upload-fields-muted { opacity: 0.38; pointer-events: none; transition: opacity 0.2s; }
+        .gguf-options > label { font-size: 11px; color: #777; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 8px; display: block; }
+        .quant-group { margin-bottom: 12px; }
+        .quant-group-label { font-size: 10px; color: #555; text-transform: uppercase; letter-spacing: 0.6px; margin-bottom: 5px; }
+        .quant-grid { display: flex; flex-wrap: wrap; gap: 8px; }
+        .quant-chip {
+            display: flex; align-items: center; gap: 6px;
+            background: #1a1a1a; border: 1px solid #333; border-radius: 6px;
+            padding: 6px 12px; cursor: pointer; font-size: 13px; color: #ccc;
+            transition: all 0.15s;
+        }
+        .quant-chip:hover { border-color: #f97316; color: #f97316; }
+        .quant-chip input { accent-color: #f97316; cursor: pointer; }
+        .quant-chip.selected { border-color: #f97316; color: #f97316; background: #2e1a08; }
+        body.light .gguf-toggle { color: #1a3828; }
+        body.light .upload-toggle { color: #1a3828; }
+        body.light .gguf-options > label { color: #407058; }
+        body.light .quant-group-label { color: #6b9080; }
+        body.light .quant-chip { background: #f0faf6; border-color: #a8d8c0; color: #284838; }
+        body.light .quant-chip:hover { border-color: #0d9488; color: #0d9488; }
+        body.light .quant-chip.selected { border-color: #0d9488; color: #0d9488; background: #ccfbf1; }
+    </style>
+</head>
+<body>
+<script>if(localStorage.getItem('auto-sft-theme')==='light')document.body.classList.add('light');</script>
+    <div class="container">
+        <div class="nav">
+            <span class="nav-brand"><span class="brand-auto">Auto</span><span class="brand-sft">SFT</span></span>
+            <a href="/settings" aria-current="page">Configuration</a>
+            <a href="/">Parameter Search</a>
+            <a href="/finetune">Training</a>
+            <button class="theme-toggle" id="themeToggle" onclick="toggleTheme()">🌴</button>
+        </div>
+
+        <h1>Configuration</h1>
+
+        <!-- Training controls -->
+        <div class="controls">
+            <div class="status-indicator" id="statusIndicator"></div>
+            <div class="status-text" id="statusText">Checking status...</div>
+            <button class="btn btn-primary" id="startBtn" onclick="startTraining()">&#9654; Start Training</button>
+            <button class="btn btn-stop" id="stopBtn" onclick="stopTraining()" style="display:none">&#9632; Stop Training</button>
+        </div>
+        <div class="stop-notice" id="stopNotice">
+            ⏳ Stopping — waiting for the current run to finish before shutting down.
+        </div>
+        <div class="start-error" id="startError"></div>
+
+        <form id="settingsForm" onsubmit="saveSettings(event)">
+            <!-- Model & Data -->
+            <div class="section">
+                <h2>Model &amp; Data</h2>
+                <div class="form-group">
+                    <label>Base Model</label>
+                    <input type="text" name="model" placeholder="Qwen/Qwen2.5-1.5B">
+                </div>
+
+                <div class="inner-section">
+                    <h2>Data Files</h2>
+                    <div class="file-browser">
+                        <div class="file-list" id="fileList">
+                            <div class="no-files">Loading...</div>
+                        </div>
+                        <div class="upload-zone" id="uploadZone">
+                            <input type="file" id="fileInput" accept=".json,.jsonl" multiple>
+                            Drop .json / .jsonl files here or click to upload
+                        </div>
+                        <div class="upload-progress" id="uploadProgress"></div>
+                    </div>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>Training Data</label>
+                        <input type="text" name="train_data" placeholder="data/train.jsonl or tatsu-lab/alpaca">
+                        <small>Click a file above, or type a Hugging Face dataset name</small>
+                    </div>
+                    <div class="form-group">
+                        <label>Evaluation Data <span style="color:#555;">(optional)</span></label>
+                        <input type="text" name="eval_data" placeholder="Leave blank to auto-split 15%">
+                        <small>Leave blank to automatically use the last 15% of training samples</small>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Training Limits -->
+            <div class="section">
+                <h2>Training Limits</h2>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>Max Steps per Run</label>
+                        <input type="number" name="max_steps" min="0" max="100000">
+                        <small>Fixed optimizer steps per run — fastest, most predictable. Set to <strong>0</strong> to use the wall-clock time budget below instead.</small>
+                    </div>
+                    <div class="form-group">
+                        <label>Run Time (minutes)</label>
+                        <input type="number" name="run_time_minutes" min="1" max="60">
+                        <small>Real wall-clock budget per run. Only used when <strong>Max Steps</strong> is 0.</small>
+                    </div>
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>Max Runs</label>
+                        <input type="number" name="max_runs" min="1" max="1000">
+                    </div>
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>Max Hours</label>
+                        <input type="number" name="max_hours" min="0.5" max="24" step="0.5">
+                    </div>
+                    <div class="form-group">
+                        <label>Random Seed</label>
+                        <input type="number" name="seed" min="-1">
+                        <small>Set to <strong>-1</strong> to generate a fresh random seed at the start of each session.</small>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Evaluation API -->
+            <div class="section">
+                <h2>Evaluation API</h2>
+                <div class="form-group">
+                    <label>Evaluation Criteria</label>
+                    <select name="eval_criteria" id="evalCriteriaSelect">
+                        <option value="conversational">Conversational Quality</option>
+                        <option value="helpful">Helpfulness</option>
+                        <option value="anti_sycophantic">Anti-Sycophantic</option>
+                        <option value="persona">Persona Consistency</option>
+                        <option value="task_accuracy">Task Accuracy</option>
+                        <option value="coherence">Coherence &amp; Clarity</option>
+                    </select>
+                    <!-- Feature 4: live description -->
+                    <p id="criteria-description"></p>
+                </div>
+
+                <!-- Criterion preview & override -->
+                <div class="form-group">
+                    <div class="criterion-bar">
+                        <span class="criterion-label">Scoring Criterion</span>
+                        <button type="button" class="btn-gen" id="genCriterionBtn" onclick="generateCriterion()">✦ Generate Preview</button>
+                        <button type="button" class="btn-clear-crit" id="clearCriterionBtn" onclick="clearCriterion()" style="display:none">Clear</button>
+                        <span class="criterion-status" id="criterionStatus"></span>
+                    </div>
+                    <textarea id="criterionTextarea" placeholder="Leave blank to auto-generate at search start — or click Generate Preview to review and edit the criterion that will be used."></textarea>
+                    <p class="criterion-hint">If non-empty, this criterion is used as-is (adaptive generation is skipped). Changes here are saved in your browser and sent to the server when you start a search.</p>
+                </div>
+
+                <div class="form-group">
+                    <label>API Key</label>
+                    <input type="password" name="eval_api_key" placeholder="sk-...">
+                </div>
+                <div class="form-group">
+                    <label>API Base URL</label>
+                    <input type="text" name="eval_api_base" placeholder="https://openrouter.ai/api/v1">
+                </div>
+                <div class="form-group">
+                    <label>Evaluation Model</label>
+                    <input type="text" name="eval_model" placeholder="anthropic/claude-3-haiku">
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>Evaluation Samples per Run</label>
+                        <input type="number" name="eval_samples" min="1" max="50">
+                    </div>
+                </div>
+            </div>
+
+            <!-- Early Stopping -->
+            <div class="section">
+                <h2>Early Stopping</h2>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>Stop after N runs without improvement</label>
+                        <input type="number" name="early_stop_runs" min="0" max="100">
+                    </div>
+                    <div class="form-group">
+                        <label>Stop after N hours without improvement</label>
+                        <input type="number" name="early_stop_hours" min="0" max="24" step="0.5">
+                    </div>
+                </div>
+            </div>
+
+            <!-- HuggingFace -->
+            <div class="section" id="hfSection">
+                <h2>HuggingFace</h2>
+                <div class="form-group">
+                    <label>Access Token</label>
+                    <input type="password" name="hf_token" placeholder="hf_...">
+                    <small>Required for gated models and datasets. Generate one at <a href="https://huggingface.co/settings/tokens" target="_blank">huggingface.co/settings/tokens</a>.</small>
+                </div>
+                <div id="hfUploadControls">
+                    <div class="form-group" style="margin-top:10px">
+                        <label class="gguf-toggle" style="margin-bottom:4px">
+                            <input type="checkbox" id="hfUploadCheck" onchange="toggleHfUploadFields()">
+                            Upload merged model to HuggingFace after fine-tuning
+                        </label>
+                        <small>Always uploads the 16-bit merged model. If GGUF export is also enabled, a separate <code style="color:#f97316">-GGUF</code> repo is created automatically.</small>
+                    </div>
+                    <div id="hfUploadFields" class="form-row">
+                        <div class="form-group">
+                            <label>Username</label>
+                            <input type="text" name="hf_username" placeholder="your-username">
+                        </div>
+                        <div class="form-group">
+                            <label>Model Name</label>
+                            <input type="text" name="hf_model_name" placeholder="my-finetuned-model">
+                            <small>Merge → <code style="color:#f97316">[username]/[model-name]</code> &nbsp;·&nbsp; GGUF → <code style="color:#f97316">[username]/[model-name]-GGUF</code></small>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Auto Fine-tune -->
+            <div class="section">
+                <h2>Auto Fine-tune</h2>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>
+                            <input type="checkbox" name="auto_finetune" id="autoFinetuneCheck" style="margin-right:6px; accent-color:#f97316" onchange="toggleFinetuneDependent()">
+                            Automatically start full fine-tune when search completes
+                        </label>
+                        <small>Uses the winning hyperparameters. You can also trigger this manually from the <a href="/finetune" style="color:#f97316">Training</a> page.</small>
+                    </div>
+                    <div class="form-group">
+                        <label>Minimum score to fine-tune</label>
+                        <input type="number" name="min_finetune_score" min="0" max="10" step="0.5">
+                        <small>Auto fine-tune is blocked and manual start shows a warning if the best search score is below this. Set to <strong>0</strong> to disable.</small>
+                    </div>
+                    <div class="form-group">
+                        <label>Fine-tune epochs</label>
+                        <input type="number" name="finetune_epochs" min="1" max="100" step="1">
+                    </div>
+                    <div class="form-group">
+                        <label>Max merges to keep</label>
+                        <input type="number" name="max_merges" min="0" max="20" step="1">
+                        <small>Oldest merged models are deleted automatically when this limit is exceeded. Set to <strong>0</strong> to keep all.</small>
+                    </div>
+                </div>
+            </div>
+
+            <!-- GGUF Export -->
+            <div class="section" id="ggufSection">
+                <h2>GGUF Export</h2>
+                <label class="gguf-toggle">
+                    <input type="checkbox" id="ggufExportCheck" onchange="toggleGgufOptions()">
+                    Export to GGUF after fine-tuning
+                </label>
+                <div class="gguf-options" id="ggufOptions">
+                    <label>Quantisation levels to include</label>
+                    <div id="quantGrid">
+                        <div class="quant-group">
+                            <div class="quant-group-label">Lossless</div>
+                            <div class="quant-grid">
+                                <label class="quant-chip" id="chip-BF16"><input type="checkbox" value="BF16"> BF16</label>
+                                <label class="quant-chip" id="chip-F16"><input type="checkbox" value="F16"> F16</label>
+                            </div>
+                        </div>
+                        <div class="quant-group">
+                            <div class="quant-group-label">High quality (5–8 bit)</div>
+                            <div class="quant-grid">
+                                <label class="quant-chip" id="chip-Q8_0"><input type="checkbox" value="Q8_0"> Q8_0</label>
+                                <label class="quant-chip" id="chip-Q6_K"><input type="checkbox" value="Q6_K"> Q6_K</label>
+                                <label class="quant-chip" id="chip-Q5_K_M"><input type="checkbox" value="Q5_K_M"> Q5_K_M</label>
+                                <label class="quant-chip" id="chip-Q5_K_S"><input type="checkbox" value="Q5_K_S"> Q5_K_S</label>
+                            </div>
+                        </div>
+                        <div class="quant-group">
+                            <div class="quant-group-label">Balanced (3–4 bit)</div>
+                            <div class="quant-grid">
+                                <label class="quant-chip" id="chip-Q4_K_M"><input type="checkbox" value="Q4_K_M"> Q4_K_M</label>
+                                <label class="quant-chip" id="chip-Q4_K_S"><input type="checkbox" value="Q4_K_S"> Q4_K_S</label>
+                                <label class="quant-chip" id="chip-Q3_K_L"><input type="checkbox" value="Q3_K_L"> Q3_K_L</label>
+                                <label class="quant-chip" id="chip-Q3_K_M"><input type="checkbox" value="Q3_K_M"> Q3_K_M</label>
+                                <label class="quant-chip" id="chip-Q3_K_S"><input type="checkbox" value="Q3_K_S"> Q3_K_S</label>
+                            </div>
+                        </div>
+                        <div class="quant-group">
+                            <div class="quant-group-label">Compressed (2 bit)</div>
+                            <div class="quant-grid">
+                                <label class="quant-chip" id="chip-Q2_K"><input type="checkbox" value="Q2_K"> Q2_K</label>
+                                <label class="quant-chip" id="chip-IQ4_XS"><input type="checkbox" value="IQ4_XS"> IQ4_XS</label>
+                                <label class="quant-chip" id="chip-IQ4_NL"><input type="checkbox" value="IQ4_NL"> IQ4_NL</label>
+                                <label class="quant-chip" id="chip-IQ3_M"><input type="checkbox" value="IQ3_M"> IQ3_M</label>
+                                <label class="quant-chip" id="chip-IQ3_S"><input type="checkbox" value="IQ3_S"> IQ3_S</label>
+                                <label class="quant-chip" id="chip-IQ3_XS"><input type="checkbox" value="IQ3_XS"> IQ3_XS</label>
+                                <label class="quant-chip" id="chip-IQ3_XXS"><input type="checkbox" value="IQ3_XXS"> IQ3_XXS</label>
+                                <label class="quant-chip" id="chip-IQ2_M"><input type="checkbox" value="IQ2_M"> IQ2_M</label>
+                                <label class="quant-chip" id="chip-IQ2_S"><input type="checkbox" value="IQ2_S"> IQ2_S</label>
+                                <label class="quant-chip" id="chip-IQ2_XS"><input type="checkbox" value="IQ2_XS"> IQ2_XS</label>
+                                <label class="quant-chip" id="chip-IQ2_XXS"><input type="checkbox" value="IQ2_XXS"> IQ2_XXS</label>
+                                <label class="quant-chip" id="chip-IQ1_M"><input type="checkbox" value="IQ1_M"> IQ1_M</label>
+                                <label class="quant-chip" id="chip-IQ1_S"><input type="checkbox" value="IQ1_S"> IQ1_S</label>
+                                <label class="quant-chip" id="chip-TQ2_0"><input type="checkbox" value="TQ2_0"> TQ2_0</label>
+                                <label class="quant-chip" id="chip-TQ1_0"><input type="checkbox" value="TQ1_0"> TQ1_0</label>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="form-actions">
+                <button type="submit" class="btn btn-primary">Save Settings</button>
+                <button type="button" class="btn btn-secondary" onclick="resetSettings()">Reset to Defaults</button>
+            </div>
+        </form>
+
+        <div class="status-flash" id="statusMessage"></div>
+    </div>
+
+    <script>
+        // ── Feature 4: Criteria descriptions ─────────────────────────
+        const CRITERIA_DESCRIPTIONS = {
+            conversational: "Scores how natural and engaging the model's responses are in a conversational context, rewarding flowing language, appropriate tone, and concise yet complete answers.",
+            helpful: "Measures how directly and usefully the model addresses the user's request, penalising over-explanation, omissions, and sycophantic filler that adds no value.",
+            anti_sycophantic: "Evaluates whether the model maintains honest, independent responses — avoiding empty agreement, excessive flattery, or capitulating to incorrect user assumptions.",
+            persona: "Assesses consistency of voice and character across responses: informal but not unprofessional, empathetic without being saccharine, and direct without being rude.",
+            task_accuracy: "Rates how precisely the model follows instructions and completes the requested task, checking for correctness, completeness, and absence of unnecessary additions.",
+            coherence: "Judges logical structure and clarity — whether ideas flow naturally, statements are unambiguous, and there are no internal contradictions.",
+        };
+
+        function updateCriteriaDescription(value) {
+            const desc = document.getElementById('criteria-description');
+            desc.textContent = CRITERIA_DESCRIPTIONS[value] || '';
+        }
+
+        const criteriaSelect = document.getElementById('evalCriteriaSelect');
+        criteriaSelect.addEventListener('change', () => updateCriteriaDescription(criteriaSelect.value));
+
+        // ── GGUF quant chips ──────────────────────────────────────────
+        function toggleGgufOptions() {
+            const on = document.getElementById('ggufExportCheck').checked;
+            document.getElementById('ggufOptions').classList.toggle('visible', on);
+        }
+
+        // ── HF upload fields (depend on upload toggle) ────────────────
+        function toggleHfUploadFields() {
+            const on = document.getElementById('hfUploadCheck').checked;
+            document.getElementById('hfUploadFields').classList.toggle('upload-fields-muted', !on);
+            _updateGgufMuted();
+        }
+
+        // ── Finetune-dependent sections (GGUF + HF upload) ────────────
+        function toggleFinetuneDependent() {
+            const on = document.getElementById('autoFinetuneCheck').checked;
+            document.getElementById('hfUploadControls').classList.toggle('section-muted', !on);
+            _updateGgufMuted();
+        }
+
+        // GGUF is muted unless both auto-finetune AND upload are enabled
+        function _updateGgufMuted() {
+            const finetune = document.getElementById('autoFinetuneCheck').checked;
+            const upload   = document.getElementById('hfUploadCheck').checked;
+            document.getElementById('ggufSection').classList.toggle('section-muted', !finetune || !upload);
+        }
+
+        function applyQuantSelections(levels) {
+            document.querySelectorAll('#quantGrid input[type=checkbox]').forEach(cb => {
+                const on = levels.includes(cb.value);
+                cb.checked = on;
+                cb.closest('.quant-chip').classList.toggle('selected', on);
+            });
+        }
+
+        document.getElementById('quantGrid').addEventListener('change', e => {
+            if (e.target.type === 'checkbox')
+                e.target.closest('.quant-chip').classList.toggle('selected', e.target.checked);
+        });
+
+        // ── Settings load / save ──────────────────────────────────────
+        async function loadSettings() {
+            const res = await fetch('/api/settings');
+            const settings = await res.json();
+
+            const form = document.getElementById('settingsForm');
+            for (const [key, value] of Object.entries(settings)) {
+                const input = form.elements[key];
+                if (!input) continue;
+                if (input.type === 'checkbox') input.checked = !!value;
+                else input.value = value;
+            }
+
+            // GGUF — not a normal form field
+            const ggufOn = !!settings.gguf_export;
+            document.getElementById('ggufExportCheck').checked = ggufOn;
+            document.getElementById('ggufOptions').classList.toggle('visible', ggufOn);
+            applyQuantSelections(settings.gguf_quant_levels || []);
+
+            // HF upload toggle — default true (preserve existing behaviour)
+            const hfUploadOn = settings.hf_upload !== undefined ? !!settings.hf_upload : true;
+            document.getElementById('hfUploadCheck').checked = hfUploadOn;
+            toggleHfUploadFields();
+
+            // Reflect auto_finetune state on dependent sections
+            toggleFinetuneDependent();
+
+            // Update description after settings are loaded
+            updateCriteriaDescription(criteriaSelect.value);
+        }
+
+        async function saveSettings(e) {
+            e.preventDefault();
+            const form = document.getElementById('settingsForm');
+            const formData = new FormData(form);
+            const settings = {};
+            for (const [key, value] of formData.entries()) {
+                if (['run_time_minutes', 'max_steps', 'max_runs', 'max_hours', 'seed', 'eval_samples',
+                     'early_stop_runs', 'early_stop_hours', 'min_finetune_score',
+                     'finetune_epochs', 'max_merges'].includes(key)) {
+                    settings[key] = parseFloat(value);
+                } else {
+                    settings[key] = value;
+                }
+            }
+            // Checkboxes only appear in FormData when checked; handle the unchecked case
+            settings['auto_finetune'] = form.elements['auto_finetune'].checked;
+
+            // HF upload toggle
+            settings['hf_upload'] = document.getElementById('hfUploadCheck').checked;
+
+            // GGUF — not a normal form field; collect checkbox + selected quant chips
+            settings['gguf_export'] = document.getElementById('ggufExportCheck').checked;
+            settings['gguf_quant_levels'] = Array.from(
+                document.querySelectorAll('#quantGrid input[type=checkbox]:checked')
+            ).map(cb => cb.value);
+
+            const res = await fetch('/api/settings', {
+                method: 'PUT',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(settings),
+            });
+
+            const statusEl = document.getElementById('statusMessage');
+            if (res.ok) {
+                statusEl.textContent = 'Settings saved successfully.';
+                statusEl.className = 'status-flash success';
+            } else {
+                statusEl.textContent = 'Failed to save settings.';
+                statusEl.className = 'status-flash error';
+            }
+            setTimeout(() => { statusEl.className = 'status-flash'; }, 3000);
+        }
+
+        async function resetSettings() {
+            if (!confirm('Reset all settings to defaults?')) return;
+            await fetch('/api/settings/reset', { method: 'POST' });
+            loadSettings();
+        }
+
+        // ── Training controls ─────────────────────────────────────────
+        async function checkStatus() {
+            const res = await fetch('/api/runs/status');
+            const status = await res.json();
+
+            const indicator  = document.getElementById('statusIndicator');
+            const text       = document.getElementById('statusText');
+            const startBtn   = document.getElementById('startBtn');
+            const stopBtn    = document.getElementById('stopBtn');
+            const stopNotice = document.getElementById('stopNotice');
+
+            if (status.running) {
+                if (status.stopping) {
+                    indicator.className     = 'status-indicator';   // no pulsing dot while stopping
+                    text.textContent        = `Stopping — finishing current run…`;
+                    stopNotice.style.display = 'block';
+                    stopBtn.style.display   = 'none';               // can't stop twice
+                    startBtn.style.display  = 'none';
+                } else {
+                    indicator.className      = 'status-indicator running';
+                    text.textContent         = `Training in progress · Session ${status.session_id}`;
+                    stopNotice.style.display = 'none';
+                    startBtn.style.display   = 'none';
+                    stopBtn.style.display    = '';
+                    stopBtn.disabled         = false;
+                }
+            } else {
+                indicator.className      = 'status-indicator';
+                text.textContent         = 'Ready';
+                startBtn.style.display   = '';
+                stopBtn.style.display    = 'none';
+                stopNotice.style.display = 'none';
+            }
+        }
+
+        // ── Criterion preview ─────────────────────────────────────────
+        const CRITERION_KEY = 'auto-sft-custom-criterion';
+
+        function initCriterion() {
+            const ta = document.getElementById('criterionTextarea');
+            const saved = localStorage.getItem(CRITERION_KEY) || '';
+            ta.value = saved;
+            syncCriterionUI();
+            ta.addEventListener('input', () => {
+                localStorage.setItem(CRITERION_KEY, ta.value);
+                syncCriterionUI();
+            });
+        }
+
+        function syncCriterionUI() {
+            const ta  = document.getElementById('criterionTextarea');
+            const clr = document.getElementById('clearCriterionBtn');
+            const st  = document.getElementById('criterionStatus');
+            const hasContent = ta.value.trim().length > 0;
+            ta.classList.toggle('has-content', hasContent);
+            clr.style.display = hasContent ? '' : 'none';
+            if (hasContent) {
+                st.textContent = '✓ custom criterion active';
+                st.className = 'criterion-status ok';
+            } else {
+                st.textContent = 'auto-generate on start';
+                st.className = 'criterion-status';
+            }
+        }
+
+        async function generateCriterion() {
+            const btn = document.getElementById('genCriterionBtn');
+            const st  = document.getElementById('criterionStatus');
+            btn.disabled = true;
+            btn.textContent = '⟳ Generating…';
+            st.textContent = '';
+            st.className = 'criterion-status';
+            try {
+                // Send the current (possibly unsaved) form values so the preview
+                // reflects the dropdown/fields the user just changed — no save needed.
+                const form = document.getElementById('settingsForm');
+                const overrides = {
+                    eval_criteria: form.elements['eval_criteria'].value,
+                    eval_model:    form.elements['eval_model'].value,
+                    eval_api_base: form.elements['eval_api_base'].value,
+                    eval_api_key:  form.elements['eval_api_key'].value,
+                    train_data:    form.elements['train_data'].value,
+                };
+                const res = await fetch('/api/train/criterion', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(overrides),
+                });
+                if (res.ok) {
+                    const data = await res.json();
+                    const ta = document.getElementById('criterionTextarea');
+                    ta.value = data.criterion;
+                    localStorage.setItem(CRITERION_KEY, data.criterion);
+                    syncCriterionUI();
+                } else {
+                    const err = await res.json();
+                    st.textContent = '✗ ' + (err.detail || 'Generation failed');
+                    st.className = 'criterion-status err';
+                }
+            } catch (e) {
+                st.textContent = '✗ Could not reach server';
+                st.className = 'criterion-status err';
+            } finally {
+                btn.disabled = false;
+                btn.textContent = '✦ Generate Preview';
+            }
+        }
+
+        function clearCriterion() {
+            const ta = document.getElementById('criterionTextarea');
+            ta.value = '';
+            localStorage.removeItem(CRITERION_KEY);
+            syncCriterionUI();
+        }
+
+        async function startTraining() {
+            const btn = document.getElementById('startBtn');
+            const errEl = document.getElementById('startError');
+            btn.disabled = true;
+            btn.textContent = 'Starting...';
+            errEl.style.display = 'none';
+
+            const customCriterion = (localStorage.getItem(CRITERION_KEY) || '').trim();
+
+            try {
+                const res = await fetch('/api/runs/start', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ custom_criterion: customCriterion }),
+                });
+                if (res.ok) {
+                    window.location.href = '/';
+                } else {
+                    const err = await res.json();
+                    btn.disabled = false;
+                    btn.textContent = '\u25B6 Start Training';
+                    errEl.textContent = err.detail || 'Failed to start training.';
+                    errEl.style.display = 'block';
+                }
+            } catch (e) {
+                btn.disabled = false;
+                btn.textContent = '\u25B6 Start Training';
+                errEl.textContent = 'Could not reach the server.';
+                errEl.style.display = 'block';
+            }
+        }
+
+        async function stopTraining() {
+            const res = await fetch('/api/runs/stop', { method: 'POST' });
+            if (res.ok) {
+                // Show inline notice immediately; checkStatus will keep it in sync
+                document.getElementById('stopNotice').style.display = 'block';
+                document.getElementById('stopBtn').style.display    = 'none';
+            } else {
+                const err = await res.json();
+                const statusEl = document.getElementById('statusMessage');
+                statusEl.textContent = 'Failed to stop: ' + err.detail;
+                statusEl.className   = 'status-flash error';
+                setTimeout(() => { statusEl.className = 'status-flash'; }, 4000);
+            }
+            checkStatus();
+        }
+
+        // ── File browser ──────────────────────────────────────────────
+        async function loadFiles() {
+            const res = await fetch('/api/files');
+            const data = await res.json();
+            const list = document.getElementById('fileList');
+            if (data.files.length === 0) {
+                list.innerHTML = '<div class="no-files">No data files yet — upload one below</div>';
+                return;
+            }
+            list.innerHTML = data.files.map(f => `
+                <div class="file-item">
+                    <span class="file-name">${f.name}</span>
+                    <span class="file-size">${f.size_kb} KB</span>
+                    <button class="use-btn" onclick="useFile('train_data','${f.path}')">Train</button>
+                    <button class="use-btn eval" onclick="useFile('eval_data','${f.path}')">Eval</button>
+                </div>`).join('');
+        }
+
+        function useFile(field, path) {
+            const input = document.getElementById('settingsForm').elements[field];
+            if (input) {
+                input.value = path;
+                input.style.borderColor = '#f97316';
+                setTimeout(() => input.style.borderColor = '', 1400);
+            }
+        }
+
+        async function uploadFiles(files) {
+            const progress = document.getElementById('uploadProgress');
+            let done = 0;
+            for (const file of files) {
+                progress.textContent = `Uploading ${file.name}...`;
+                const fd = new FormData();
+                fd.append('file', file);
+                const res = await fetch('/api/upload', { method: 'POST', body: fd });
+                if (res.ok) {
+                    done++;
+                } else {
+                    const err = await res.json();
+                    progress.textContent = `Error: ${file.name}: ${err.detail}`;
+                    return;
+                }
+            }
+            progress.textContent = `${done} file${done !== 1 ? 's' : ''} uploaded successfully`;
+            setTimeout(() => { progress.textContent = ''; }, 3000);
+            loadFiles();
+        }
+
+        // Upload zone wiring
+        const zone = document.getElementById('uploadZone');
+        const fileInput = document.getElementById('fileInput');
+        zone.addEventListener('click', () => fileInput.click());
+        fileInput.addEventListener('change', () => { if (fileInput.files.length) uploadFiles(fileInput.files); });
+        zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('drag-over'); });
+        zone.addEventListener('dragleave', () => zone.classList.remove('drag-over'));
+        zone.addEventListener('drop', e => {
+            e.preventDefault();
+            zone.classList.remove('drag-over');
+            uploadFiles(e.dataTransfer.files);
+        });
+
+        // ── Theme ─────────────────────────────────────────────────────
+        function toggleTheme() {
+            const light = document.body.classList.toggle('light');
+            localStorage.setItem('auto-sft-theme', light ? 'light' : 'dark');
+            document.getElementById('themeToggle').textContent = light ? '🌋' : '🌴';
+        }
+        // Sync icon on load
+        if (document.body.classList.contains('light'))
+            document.getElementById('themeToggle').textContent = '🌋';
+
+        // ── Bootstrap ─────────────────────────────────────────────────
+        loadSettings();
+        loadFiles();
+        checkStatus();
+        initCriterion();
+        setInterval(checkStatus, 5000);
+    </script>
+</body>
+</html>

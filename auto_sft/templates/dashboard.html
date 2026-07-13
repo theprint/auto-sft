@@ -1,0 +1,1110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Auto-SFT · Parameter Search</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #1a1a1a;
+            color: #e0e0e0;
+            min-height: 100vh;
+            padding: 24px 20px;
+        }
+        .container { max-width: 960px; margin: 0 auto; }
+
+        /* Navigation */
+        .nav {
+            display: flex;
+            align-items: center;
+            margin-bottom: 28px;
+            padding-bottom: 14px;
+            border-bottom: 1px solid #2e2e2e;
+        }
+        .nav-brand {
+            font-family: ui-monospace, 'SFMono-Regular', Consolas, monospace;
+            font-size: 14px;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            margin-right: 28px;
+            user-select: none;
+            flex-shrink: 0;
+        }
+        .nav-brand .brand-auto { color: #666; font-weight: 400; }
+        .nav-brand .brand-sft  { color: #f97316; }
+        body.light .nav-brand .brand-auto { color: #8aac9a; }
+        body.light .nav-brand .brand-sft  { color: #0d9488; }
+        .nav a {
+            color: #f97316;
+            text-decoration: none;
+            font-size: 14px;
+            font-weight: 500;
+            margin-right: 24px;
+            opacity: 0.6;
+            transition: opacity 0.2s;
+        }
+        .nav a:hover { opacity: 1; }
+        .nav a[aria-current="page"] {
+            opacity: 1;
+            font-weight: 700;
+            border-bottom: 2px solid #f97316;
+            padding-bottom: 2px;
+        }
+        .nav-export {
+            margin-left: auto;
+            display: none;
+        }
+        .nav-export a {
+            color: #888;
+            text-decoration: none;
+            font-size: 13px;
+            margin-left: 16px;
+        }
+        .nav-export a:hover { color: #f97316; }
+
+        /* Header */
+        h1 {
+            font-size: 22px;
+            font-weight: 700;
+            color: #fff;
+            margin-bottom: 6px;
+            letter-spacing: -0.3px;
+        }
+        .session-context {
+            font-size: 13px;
+            color: #555;
+            margin-bottom: 18px;
+            min-height: 18px;
+        }
+        .session-context .ctx-model { color: #f97316; opacity: 0.9; font-weight: 500; }
+        .session-context .ctx-sep   { margin: 0 6px; color: #3a3a3a; }
+        .session-context a           { color: #f97316; opacity: 0.6; text-decoration: none; }
+        .session-context a:hover     { opacity: 1; }
+        h2 {
+            font-size: 11px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: #666;
+            margin: 28px 0 12px;
+        }
+
+        /* Progress bar */
+        .progress-container { margin: 18px 0; }
+        .progress-bar {
+            height: 20px;
+            background: #252525;
+            border-radius: 10px;
+            overflow: hidden;
+            position: relative;
+        }
+        .progress-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #c2410c, #f97316);
+            transition: width 0.5s ease;
+        }
+        .progress-text {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 11px;
+            font-weight: 700;
+            color: #fff;
+            text-shadow: 0 1px 2px rgba(0,0,0,0.6);
+            white-space: nowrap;
+        }
+
+        /* Stats */
+        .stats { display: flex; gap: 12px; margin: 20px 0; flex-wrap: wrap; }
+        .stat {
+            background: #242424;
+            border: 1px solid #2e2e2e;
+            padding: 14px 18px;
+            border-radius: 8px;
+            flex: 1;
+            min-width: 120px;
+        }
+        .stat-label { font-size: 11px; color: #666; margin-bottom: 4px; text-transform: uppercase; letter-spacing: 0.5px; }
+        .stat-value { font-size: 22px; font-weight: 700; color: #fff; }
+        .stat-value.accent { color: #f97316; }
+
+        /* Best Run Card */
+        .best-run-card {
+            background: #2a1f0e;
+            border: 1px solid #7c3500;
+            border-radius: 10px;
+            padding: 18px 20px;
+            margin-bottom: 20px;
+        }
+        .best-run-card-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 12px;
+        }
+        .best-run-card-title {
+            font-size: 12px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: #f97316;
+        }
+        .best-run-card-score {
+            font-size: 26px;
+            font-weight: 800;
+            color: #f97316;
+        }
+        .best-run-card-meta {
+            font-size: 12px;
+            color: #888;
+            margin-bottom: 10px;
+        }
+
+        /* Adaptive criterion */
+        .criterion-block {
+            margin-bottom: 20px;
+        }
+        .criterion-summary {
+            font-size: 12px;
+            color: #555;
+            cursor: pointer;
+            user-select: none;
+            list-style: none;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .criterion-summary::-webkit-details-marker { display: none; }
+        .criterion-summary::before {
+            content: '▶';
+            font-size: 9px;
+            transition: transform 0.15s;
+        }
+        details[open] .criterion-summary::before { transform: rotate(90deg); }
+        .criterion-text {
+            margin-top: 10px;
+            background: #1e1e1e;
+            border: 1px solid #2a2a2a;
+            border-radius: 6px;
+            padding: 14px;
+            font-size: 12px;
+            color: #888;
+            white-space: pre-wrap;
+            line-height: 1.6;
+        }
+
+        /* Analysis card */
+        .analysis-card {
+            background: #1f2230;
+            border: 1px solid #2e3a5e;
+            border-radius: 10px;
+            padding: 18px 20px;
+            margin-top: 24px;
+        }
+        .analysis-card-title {
+            font-size: 11px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: #7e9fd4;
+            margin-bottom: 10px;
+        }
+        .analysis-card p {
+            font-size: 14px;
+            line-height: 1.7;
+            color: #c8d3e8;
+        }
+
+        /* Param pills */
+        .param-pills {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 5px;
+            margin-top: 8px;
+        }
+        .pill {
+            background: #2e2e2e;
+            border: 1px solid #3a3a3a;
+            color: #bbb;
+            border-radius: 4px;
+            padding: 2px 7px;
+            font-size: 11px;
+            font-family: 'SF Mono', 'Fira Code', monospace;
+            white-space: nowrap;
+        }
+        .pill.accent {
+            background: #2e1a08;
+            border-color: #7c3500;
+            color: #f97316;
+        }
+
+        /* Runs list */
+        .runs-list { margin: 4px 0 20px; }
+        .run-item {
+            background: #242424;
+            border: 1px solid #2e2e2e;
+            padding: 14px 16px;
+            margin-bottom: 8px;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: background 0.15s, border-color 0.15s;
+            border-left: 3px solid #333;
+        }
+        .run-item:hover { background: #2a2a2a; border-color: #3a3a3a; }
+        .run-item.best {
+            border-left-color: #f97316;
+            background: #221a0f;
+            border-color: #4a2800;
+        }
+        .run-item.best:hover { background: #2a2010; }
+        .run-item.selected { border-color: #555; }
+        .run-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 8px;
+        }
+        .run-id {
+            font-weight: 700;
+            font-size: 14px;
+            color: #e0e0e0;
+        }
+        .run-score {
+            font-weight: 800;
+            font-size: 16px;
+            color: #aaa;
+        }
+        .run-score.best { color: #f97316; }
+        .run-meta {
+            font-size: 11px;
+            color: #666;
+            margin-top: 6px;
+        }
+        .run-error { color: #ef4444; font-size: 11px; margin-top: 4px; }
+
+        /* Sample viewer */
+        .sample-viewer {
+            background: #242424;
+            border: 1px solid #2e2e2e;
+            border-radius: 10px;
+            margin-top: 24px;
+            overflow: hidden;
+        }
+        .sample-tabs {
+            display: flex;
+            background: #1e1e1e;
+            padding: 0 12px;
+            border-bottom: 1px solid #2e2e2e;
+        }
+        .sample-tab {
+            padding: 10px 18px;
+            cursor: pointer;
+            border-bottom: 2px solid transparent;
+            font-size: 13px;
+            color: #888;
+            transition: all 0.15s;
+        }
+        .sample-tab:hover { color: #ccc; }
+        .sample-tab.active {
+            border-bottom-color: #f97316;
+            color: #f97316;
+        }
+        .sample-content { padding: 20px; }
+        .sample-nav {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 18px;
+            font-size: 13px;
+            color: #888;
+        }
+        .sample-prompt {
+            background: #1e1e1e;
+            padding: 14px;
+            border-radius: 6px;
+            margin-bottom: 14px;
+            border-left: 3px solid #555;
+        }
+        .sample-prompt-label { font-size: 11px; color: #666; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.5px; }
+        .sample-response {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px;
+        }
+        @media (max-width: 640px) {
+            .sample-response { grid-template-columns: 1fr; }
+        }
+        .response-box {
+            background: #1e1e1e;
+            padding: 14px;
+            border-radius: 6px;
+        }
+        .response-box.base { border-left: 3px solid #555; }
+        .response-box.tuned { border-left: 3px solid #f97316; }
+        .response-label {
+            font-size: 11px;
+            color: #666;
+            margin-bottom: 8px;
+            display: flex;
+            justify-content: space-between;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+        .response-label .score-tag { color: #f97316; font-weight: 700; }
+        .response-text { white-space: pre-wrap; line-height: 1.6; font-size: 13px; color: #ccc; }
+
+        /* Buttons */
+        .btn {
+            background: #2e2e2e;
+            border: 1px solid #3a3a3a;
+            color: #ccc;
+            padding: 7px 14px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 13px;
+            transition: background 0.15s;
+        }
+        .btn:hover { background: #3a3a3a; color: #fff; }
+        .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+        .loading { text-align: center; padding: 40px; color: #666; font-size: 14px; }
+        .error-msg { color: #ef4444; font-size: 13px; }
+
+        /* Log panel */
+        .log-panel {
+            margin-top: 28px;
+        }
+        .log-summary {
+            font-size: 12px;
+            color: #555;
+            cursor: pointer;
+            user-select: none;
+            list-style: none;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .log-summary::-webkit-details-marker { display: none; }
+        .log-summary::before {
+            content: '▶';
+            font-size: 9px;
+            transition: transform 0.15s;
+        }
+        details[open] .log-summary::before { transform: rotate(90deg); }
+        .log-body {
+            margin-top: 10px;
+            background: #111;
+            border: 1px solid #2a2a2a;
+            border-radius: 6px;
+            padding: 12px 14px;
+            height: 260px;
+            overflow-y: auto;
+            font-family: 'SF Mono', 'Fira Code', 'Consolas', monospace;
+            font-size: 11px;
+            color: #888;
+            line-height: 1.5;
+            white-space: pre-wrap;
+            word-break: break-all;
+        }
+        .log-body .log-line-warn  { color: #fb923c; }
+        .log-body .log-line-error { color: #f87171; }
+        .log-body .log-line-good  { color: #86efac; }
+
+        /* Training control bar */
+        .training-bar {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            background: #242424;
+            border: 1px solid #2e2e2e;
+            border-radius: 10px;
+            padding: 12px 18px;
+            margin-bottom: 18px;
+        }
+        .training-bar .tbar-dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background: #f97316;
+            flex-shrink: 0;
+            animation: pulse 1.2s infinite;
+        }
+        .training-bar .tbar-dot.stopping { background: #555; animation: none; }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+        .training-bar .tbar-text { flex: 1; font-size: 13px; color: #aaa; }
+        .btn-stop-sm {
+            background: #7f1d1d;
+            border: none;
+            color: #fca5a5;
+            padding: 7px 16px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 13px;
+            font-weight: 500;
+            transition: background 0.15s;
+            white-space: nowrap;
+        }
+        .btn-stop-sm:hover { background: #991b1b; }
+        .btn-stop-sm:disabled { opacity: 0.5; cursor: not-allowed; }
+
+        /* ── Theme toggle ──────────────────────────────────────────────── */
+        .theme-toggle {
+            margin-left: auto;
+            background: none;
+            border: 1px solid #3a3a3a;
+            color: #555;
+            padding: 4px 10px;
+            border-radius: 20px;
+            cursor: pointer;
+            font-size: 13px;
+            transition: all 0.15s;
+            line-height: 1.4;
+            white-space: nowrap;
+        }
+        .theme-toggle:hover { border-color: #f97316; color: #f97316; }
+
+        /* ── Light / Tropical mode overrides ──────────────────────────── */
+        body.light {
+            background: linear-gradient(160deg, #e8f8f0 0%, #fef9f0 60%, #f0f8f4 100%);
+            color: #0d2018;
+        }
+        body.light .theme-toggle { border-color: #b8d8c8; color: #609878; }
+        body.light .theme-toggle:hover { border-color: #0d9488; color: #0d9488; }
+        body.light .nav { border-bottom-color: #b8d8c8; }
+        body.light .nav a { color: #0d9488; }
+        body.light .nav a[aria-current="page"] { border-bottom-color: #0d9488; }
+        body.light .nav-export a { color: #409068; }
+        body.light .nav-export a:hover { color: #0d9488; }
+        body.light h1 { color: #061410; }
+        body.light h2 { color: #407058; }
+        body.light .session-context { color: #407058; }
+        body.light .session-context .ctx-model { color: #0d9488; }
+        body.light .session-context .ctx-sep { color: #b8d8c8; }
+        body.light .session-context a { color: #0d9488; }
+        body.light .progress-bar { background: #d8f3e8; }
+        body.light .progress-fill { background: linear-gradient(90deg, #0f766e, #0d9488); }
+        body.light .stat { background: #f5fdf9; border-color: #b8d8c8; }
+        body.light .stat-label { color: #407058; }
+        body.light .stat-value { color: #061410; }
+        body.light .stat-value.accent { color: #0d9488; }
+        body.light .best-run-card { background: #ccfbf1; border-color: #5eead4; }
+        body.light .best-run-card-title { color: #0d9488; }
+        body.light .best-run-card-score { color: #0d9488; }
+        body.light .best-run-card-meta { color: #407058; }
+        body.light .criterion-summary { color: #407058; }
+        body.light .criterion-text { background: #f0faf6; border-color: #c0e0d0; color: #284838; }
+        body.light .analysis-card { background: #eff6ff; border-color: #93c5fd; }
+        body.light .analysis-card-title { color: #2563eb; }
+        body.light .analysis-card p { color: #1e40af; }
+        body.light .pill { background: #f0faf6; border-color: #c0e0d0; color: #284838; }
+        body.light .pill.accent { background: #ccfbf1; border-color: #5eead4; color: #0d9488; }
+        body.light .run-item { background: #f5fdf9; border-color: #c0e0d0; border-left-color: #a0c8b4; }
+        body.light .run-item:hover { background: #e8f8f0; border-color: #a0c8b4; }
+        body.light .run-item.best { background: #ccfbf1; border-color: #5eead4; border-left-color: #0d9488; }
+        body.light .run-item.best:hover { background: #b2f5e8; }
+        body.light .run-id { color: #0d2018; }
+        body.light .run-score { color: #407058; }
+        body.light .run-score.best { color: #0d9488; }
+        body.light .run-meta { color: #609878; }
+        body.light .sample-viewer { background: #f5fdf9; border-color: #c0e0d0; }
+        body.light .sample-tabs { background: #edfaf4; border-bottom-color: #c0e0d0; }
+        body.light .sample-tab { color: #609878; }
+        body.light .sample-tab.active { color: #0d9488; border-bottom-color: #0d9488; }
+        body.light .sample-prompt { background: #f0faf6; border-left-color: #a0c8b4; }
+        body.light .sample-prompt-label { color: #407058; }
+        body.light .response-box { background: #f0faf6; }
+        body.light .response-box.base { border-left-color: #a0c8b4; }
+        body.light .response-box.tuned { border-left-color: #0d9488; }
+        body.light .response-label { color: #407058; }
+        body.light .response-label .score-tag { color: #0d9488; }
+        body.light .response-text { color: #1a3828; }
+        body.light .btn { background: #f0faf6; border-color: #a8d8c0; color: #284838; }
+        body.light .btn:hover { background: #c8ead8; color: #0d2018; }
+        body.light .error-msg { color: #dc2626; }
+        body.light .log-summary { color: #407058; }
+        body.light .log-body { background: #f0faf6; border-color: #c0e0d0; color: #407058; }
+        body.light .log-body .log-line-warn  { color: #b45309; }
+        body.light .log-body .log-line-error { color: #dc2626; }
+        body.light .log-body .log-line-good  { color: #16a34a; }
+        body.light .training-bar { background: #f5fdf9; border-color: #b8d8c8; }
+        body.light .training-bar .tbar-dot { background: #0d9488; }
+        body.light .training-bar .tbar-text { color: #407058; }
+        body.light .btn-stop-sm { background: #be123c; color: #fff; }
+        body.light .btn-stop-sm:hover { background: #9f1239; }
+        body.light .refresh-indicator { background: #f5fdf9; border-color: #c0e0d0; color: #407058; }
+
+        /* Refresh indicator */
+        .refresh-indicator {
+            position: fixed;
+            top: 16px;
+            right: 16px;
+            background: #2e2e2e;
+            border: 1px solid #3a3a3a;
+            padding: 6px 12px;
+            border-radius: 5px;
+            font-size: 12px;
+            color: #888;
+            opacity: 0;
+            transition: opacity 0.3s;
+        }
+        .refresh-indicator.active { opacity: 1; }
+    </style>
+</head>
+<body>
+<script>if(localStorage.getItem('auto-sft-theme')==='light')document.body.classList.add('light');</script>
+    <div class="container">
+        <div class="nav">
+            <span class="nav-brand"><span class="brand-auto">Auto</span><span class="brand-sft">SFT</span></span>
+            <a href="/settings">Configuration</a>
+            <a href="/" aria-current="page">Parameter Search</a>
+            <a href="/finetune">Training</a>
+            <button class="theme-toggle" id="themeToggle" onclick="toggleTheme()">🌴</button>
+            <span class="nav-export" id="exportButtons">
+                <a href="#" onclick="exportJSON()">Export JSON</a>
+                <a href="#" onclick="exportCSV()">Export CSV</a>
+            </span>
+        </div>
+
+        <!-- Training control bar (visible when training is running) -->
+        <div class="training-bar" id="trainingBar" style="display:none">
+            <div class="tbar-dot" id="tbarDot"></div>
+            <span class="tbar-text" id="tbarText">Training in progress</span>
+            <button class="btn-stop-sm" id="tbarStopBtn" onclick="dashStopTraining()">&#9632; Stop Training</button>
+        </div>
+
+        <h1>Parameter Search</h1>
+
+        <div class="session-context" id="sessionContext"></div>
+
+        <div class="progress-container">
+            <div class="progress-bar">
+                <div class="progress-fill" id="progressFill" style="width: 0%"></div>
+                <div class="progress-text" id="progressText">Loading...</div>
+            </div>
+        </div>
+
+        <div class="stats">
+            <div class="stat">
+                <div class="stat-label">Runs</div>
+                <div class="stat-value" id="runCount">-</div>
+            </div>
+            <div class="stat">
+                <div class="stat-label">Best Score</div>
+                <div class="stat-value accent" id="bestScore">-</div>
+            </div>
+            <div class="stat">
+                <div class="stat-label">Elapsed</div>
+                <div class="stat-value" id="elapsed">-</div>
+            </div>
+            <div class="stat">
+                <div class="stat-label">Status</div>
+                <div class="stat-value" id="status">-</div>
+            </div>
+        </div>
+
+        <!-- Best run summary card (Feature 2) -->
+        <div id="bestRunCard" style="display:none;">
+            <h2>Best Run</h2>
+            <div class="best-run-card">
+                <div class="best-run-card-header">
+                    <span class="best-run-card-title" id="bestCardRunId">Run -</span>
+                    <span class="best-run-card-score" id="bestCardScore">-/10</span>
+                </div>
+                <div class="best-run-card-meta" id="bestCardMeta"></div>
+                <div class="param-pills" id="bestCardParams"></div>
+            </div>
+        </div>
+
+        <details class="criterion-block" id="criterionBlock" style="display:none">
+            <summary class="criterion-summary">Active Evaluation Criterion</summary>
+            <div class="criterion-text" id="criterionText"></div>
+        </details>
+
+        <h2>All Runs</h2>
+        <div class="runs-list" id="runsList">
+            <div class="loading">Loading...</div>
+        </div>
+
+        <!-- Training analysis card (Feature 6) -->
+        <div id="analysisCard" style="display:none;">
+            <div class="analysis-card">
+                <div class="analysis-card-title">Training Analysis</div>
+                <p id="analysisText"></p>
+            </div>
+        </div>
+
+        <details class="log-panel" id="logPanel" style="display:none">
+            <summary class="log-summary" id="logSummary">Training Log</summary>
+            <div class="log-body" id="logBody"></div>
+        </details>
+
+        <div class="sample-viewer" id="sampleViewer" style="display: none;">
+            <div class="sample-tabs" id="sampleTabs"></div>
+            <div class="sample-content" id="sampleContent">
+                <div class="sample-nav">
+                    <button class="btn" id="prevSample" onclick="prevSample()">&#8592; Prev</button>
+                    <span id="sampleIndex">Sample 1 of 5</span>
+                    <button class="btn" id="nextSample" onclick="nextSample()">Next &#8594;</button>
+                </div>
+                <div class="sample-prompt">
+                    <div class="sample-prompt-label">Prompt</div>
+                    <div id="promptText"></div>
+                </div>
+                <div class="sample-response">
+                    <div class="response-box base">
+                        <div class="response-label">
+                            <span>Base Model (Before)</span>
+                        </div>
+                        <div class="response-text" id="baseResponse"></div>
+                    </div>
+                    <div class="response-box tuned">
+                        <div class="response-label">
+                            <span>Tuned Model (After)</span>
+                            <span class="score-tag" id="sampleScore"></span>
+                        </div>
+                        <div class="response-text" id="tunedResponse"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="refresh-indicator" id="refreshIndicator">Updating...</div>
+
+    <script>
+        let currentSession = null;
+        let currentRun = null;
+        let currentSampleIndex = 0;
+        let autoRefresh = true;
+        let activeSettings = {}; // cached from /api/settings on init
+        let prevTrainingStatus = null; // for auto-redirect detection
+
+        // ── Helpers ───────────────────────────────────────────────────
+
+        function formatTime(hours) {
+            const totalMinutes = Math.round(hours * 60);
+            if (totalMinutes < 60) return `${totalMinutes}m`;
+            const h = Math.floor(hours);
+            const m = Math.round((hours - h) * 60);
+            return m > 0 ? `${h}h ${m}m` : `${h}h`;
+        }
+
+        function formatDuration(seconds) {
+            if (!seconds) return '0s';
+            const s = Math.round(seconds);
+            if (s < 60) return `${s}s`;
+            const m = Math.floor(s / 60);
+            const rem = s % 60;
+            return rem > 0 ? `${m}m ${rem}s` : `${m}m`;
+        }
+
+        function formatTimestamp(ts) {
+            if (!ts) return '';
+            try {
+                const d = new Date(ts.replace(' ', 'T'));
+                return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+                    + ' · ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+            } catch (e) {
+                return ts;
+            }
+        }
+
+        // Build param pills for a run config (Feature 1 + 2)
+        function buildParamPills(run, highlight) {
+            const c = run.config || {};
+            const lora = c.lora || {};
+            const training = c.training || {};
+
+            const params = [
+                ['r', lora.r],
+                ['alpha', lora.alpha],
+                ['dropout', lora.dropout],
+                ['targets', (lora.target_modules || []).join('+')],
+                ['lr', training.learning_rate],
+                ['bs', training.batch_size],
+                ['grad_acc', training.gradient_accumulation_steps],
+                ['warmup', training.warmup_ratio],
+                ['seq_len', training.max_seq_length],
+                ['seed', c.seed],
+            ];
+
+            return params
+                .filter(([k, v]) => v !== undefined && v !== null && v !== '')
+                .map(([k, v]) => {
+                    const cls = highlight ? 'pill accent' : 'pill';
+                    return `<span class="${cls}">${k}=${v}</span>`;
+                })
+                .join('');
+        }
+
+        function showRefresh() {
+            const indicator = document.getElementById('refreshIndicator');
+            indicator.classList.add('active');
+            setTimeout(() => indicator.classList.remove('active'), 500);
+        }
+
+        // ── Session loading ───────────────────────────────────────────
+
+        async function loadLatestSession() {
+            try {
+                const res = await fetch('/api/sessions');
+                const data = await res.json();
+
+                if (data.sessions.length === 0) {
+                    document.getElementById('runsList').innerHTML = '<div class="loading">No sessions yet. Start training from the Configuration page.</div>';
+                    updateSessionContext(null);
+                    return;
+                }
+
+                const latest = data.sessions[0];
+                await loadSession(latest.id);
+            } catch (e) {
+                console.error('Failed to load sessions:', e);
+                document.getElementById('runsList').innerHTML = '<div class="error-msg">Failed to load sessions.</div>';
+            }
+        }
+
+        async function loadSession(sessionId) {
+            showRefresh();
+            currentSession = sessionId;
+
+            try {
+                const res = await fetch(`/api/sessions/${sessionId}`);
+                const data = await res.json();
+
+                const state = data.state || {};
+
+                // Stats
+                document.getElementById('runCount').textContent = `${state.run_count || 0} / ${state.max_runs || '?'}`;
+                document.getElementById('bestScore').textContent = (state.best_score || 0).toFixed(2);
+                document.getElementById('elapsed').textContent = formatTime(state.elapsed_hours || 0);
+                const statusEl = document.getElementById('status');
+                statusEl.textContent = state.status || 'unknown';
+                statusEl.style.color = state.status === 'stopping' ? '#fb923c'
+                                     : state.status === 'running'  ? '#4ade80'
+                                     : '';
+
+                // Training control bar
+                updateTrainingBar(state.status);
+
+                // Auto-redirect to /finetune when auto_finetune kicks off
+                const wasActive = prevTrainingStatus === 'running' || prevTrainingStatus === 'stopping';
+                const justFinished = state.status !== 'running' && state.status !== 'stopping' && state.status !== 'starting';
+                if (wasActive && justFinished && activeSettings.auto_finetune) {
+                    try {
+                        const ftRes = await fetch('/api/finetune/status');
+                        const ftData = await ftRes.json();
+                        if (ftData.running) { window.location.href = '/finetune'; return; }
+                    } catch { /* ignore */ }
+                }
+                prevTrainingStatus = state.status;
+
+                // Context line: model + dataset when active, placeholder when idle
+                updateSessionContext(state.status);
+
+                // Progress bar
+                const progress = state.max_runs ? (state.run_count / state.max_runs) * 100 : 0;
+                document.getElementById('progressFill').style.width = `${Math.min(progress, 100)}%`;
+                const runningId = state.current_run || state.run_count || 0;
+                const progressLabel = state.status === 'running' && runningId > state.run_count
+                    ? `Running ${runningId} of ${state.max_runs || '?'}`
+                    : `Run ${state.run_count || 0} of ${state.max_runs || '?'}`;
+                document.getElementById('progressText').textContent = progressLabel;
+
+                const runs = data.runs || [];
+
+                // Feature 2: Best run card
+                const bestRun = data.best || runs.find(r => r.is_best);
+                if (bestRun) {
+                    document.getElementById('bestRunCard').style.display = 'block';
+                    document.getElementById('bestCardRunId').textContent = `Run ${bestRun.run_id}  ·  Best Run`;
+                    document.getElementById('bestCardScore').textContent = `${(bestRun.score || 0).toFixed(2)}/10`;
+
+                    const metaParts = [];
+                    if (bestRun.timestamp) metaParts.push(formatTimestamp(bestRun.timestamp));
+                    if (bestRun.training_time_seconds) metaParts.push(formatDuration(bestRun.training_time_seconds));
+                    document.getElementById('bestCardMeta').textContent = metaParts.join('  ·  ');
+
+                    document.getElementById('bestCardParams').innerHTML = buildParamPills(bestRun, true);
+                } else {
+                    document.getElementById('bestRunCard').style.display = 'none';
+                }
+
+                // Adaptive criterion block
+                const criterionBlock = document.getElementById('criterionBlock');
+                const criterionText  = document.getElementById('criterionText');
+                if (state.adaptive_criterion) {
+                    criterionBlock.style.display = 'block';
+                    criterionText.textContent = state.adaptive_criterion;
+                } else {
+                    criterionBlock.style.display = 'none';
+                }
+
+                // Feature 6: Analysis card
+                if (state.analysis) {
+                    document.getElementById('analysisCard').style.display = 'block';
+                    document.getElementById('analysisText').textContent = state.analysis;
+                } else {
+                    document.getElementById('analysisCard').style.display = 'none';
+                }
+
+                // Only show export links when there are completed runs to export
+                document.getElementById('exportButtons').style.display =
+                    runs.length > 0 ? 'inline' : 'none';
+
+                renderRunsList(runs);
+
+                // Auto-select best/first run on first load
+                if (runs.length > 0 && !currentRun) {
+                    const pick = runs.find(r => r.is_best) || runs[runs.length - 1];
+                    selectRun(pick.run_id);
+                }
+
+                // Refresh log panel alongside session data
+                loadLog();
+
+                if (autoRefresh) {
+                    setTimeout(loadLatestSession, (state.status === 'running' || state.status === 'stopping') ? 3000 : 10000);
+                }
+            } catch (e) {
+                console.error('Failed to load session:', e);
+            }
+        }
+
+        // ── Runs list render ──────────────────────────────────────────
+
+        function renderRunsList(runs) {
+            const container = document.getElementById('runsList');
+            if (runs.length === 0) {
+                container.innerHTML = '<div class="loading">No runs yet</div>';
+                return;
+            }
+
+            const sorted = [...runs].sort((a, b) => b.run_id - a.run_id);
+
+            container.innerHTML = sorted.map(run => {
+                const pills = buildParamPills(run, false);
+
+                // Timestamp + duration line
+                const metaParts = [];
+                if (run.timestamp) metaParts.push(formatTimestamp(run.timestamp));
+                if (run.training_time_seconds) metaParts.push(formatDuration(run.training_time_seconds));
+                const metaLine = metaParts.length ? `<div class="run-meta">${metaParts.join(' &middot; ')}</div>` : '';
+
+                const errorLine = run.error ? `<div class="run-error">Error: ${escHtml(run.error.slice(0, 120))}</div>` : '';
+
+                return `
+                <div class="run-item ${run.is_best ? 'best' : ''} ${currentRun === run.run_id ? 'selected' : ''}"
+                     onclick="selectRun(${run.run_id})">
+                    <div class="run-header">
+                        <span class="run-id">Run ${run.run_id}${run.is_best ? ' ★' : ''}</span>
+                        <span class="run-score ${run.is_best ? 'best' : ''}">${run.score != null ? run.score.toFixed(2) : '-'}/10</span>
+                    </div>
+                    <div class="param-pills">${pills}</div>
+                    ${metaLine}
+                    ${errorLine}
+                </div>`;
+            }).join('');
+        }
+
+        function escHtml(str) {
+            return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
+
+        // ── Run selection + sample viewer ─────────────────────────────
+
+        async function selectRun(runId) {
+            const wasSameRun = currentRun === runId;
+            currentRun = runId;
+
+            document.querySelectorAll('.run-item').forEach(el => {
+                el.classList.toggle('selected', el.onclick && el.onclick.toString().includes(`selectRun(${runId})`));
+            });
+
+            try {
+                const res = await fetch(`/api/sessions/${currentSession}/runs/${runId}`);
+                const run = await res.json();
+
+                if (run.samples && run.samples.length > 0) {
+                    if (!wasSameRun) currentSampleIndex = 0;
+                    renderSampleViewer(run);
+                } else {
+                    document.getElementById('sampleViewer').style.display = 'none';
+                }
+            } catch (e) {
+                console.error('Failed to load run:', e);
+            }
+        }
+
+        function renderSampleViewer(run) {
+            const viewer = document.getElementById('sampleViewer');
+            const tabs = document.getElementById('sampleTabs');
+            viewer.style.display = 'block';
+
+            tabs.innerHTML = run.samples.map((s, i) => `
+                <div class="sample-tab ${i === currentSampleIndex ? 'active' : ''}"
+                     onclick="setSample(${i})">${i + 1}</div>
+            `).join('');
+
+            setSample(currentSampleIndex);
+        }
+
+        function setSample(index) {
+            fetch(`/api/sessions/${currentSession}/runs/${currentRun}`)
+                .then(res => res.json())
+                .then(run => {
+                    const samples = run.samples || [];
+                    currentSampleIndex = Math.max(0, Math.min(index, samples.length - 1));
+                    const sample = samples[currentSampleIndex];
+                    if (!sample) return;
+
+                    document.querySelectorAll('.sample-tab').forEach((tab, i) => {
+                        tab.classList.toggle('active', i === currentSampleIndex);
+                    });
+
+                    document.getElementById('sampleIndex').textContent =
+                        `Sample ${currentSampleIndex + 1} of ${samples.length}`;
+                    document.getElementById('promptText').textContent = sample.prompt || '';
+                    document.getElementById('baseResponse').textContent = sample.base_response || '(no base response)';
+                    document.getElementById('tunedResponse').textContent = sample.tuned_response || '(no tuned response)';
+                    document.getElementById('sampleScore').textContent =
+                        sample.score != null ? `Score: ${sample.score.toFixed(1)}` : '';
+
+                    document.getElementById('prevSample').disabled = currentSampleIndex === 0;
+                    document.getElementById('nextSample').disabled = currentSampleIndex === samples.length - 1;
+                });
+        }
+
+        function prevSample() { if (currentSampleIndex > 0) setSample(currentSampleIndex - 1); }
+        function nextSample() { setSample(currentSampleIndex + 1); }
+
+        // ── Log panel ─────────────────────────────────────────────────
+
+        let logPanelOpen = false;
+
+        async function loadLog() {
+            if (!currentSession) return;
+            const panel = document.getElementById('logPanel');
+            const body  = document.getElementById('logBody');
+            const summary = document.getElementById('logSummary');
+            panel.style.display = 'block';
+
+            try {
+                const res = await fetch(`/api/sessions/${currentSession}/log?lines=100`);
+                const data = await res.json();
+                if (!data.exists || data.lines.length === 0) return;
+
+                const wasAtBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
+
+                body.innerHTML = data.lines.map(line => {
+                    const esc = line.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+                    if (/error|traceback|exception/i.test(line))
+                        return `<div class="log-line-error">${esc}</div>`;
+                    if (/warning|warn/i.test(line))
+                        return `<div class="log-line-warn">${esc}</div>`;
+                    if (/\[loop\].*best|\[loop\].*complete|adaptive criterion active/i.test(line))
+                        return `<div class="log-line-good">${esc}</div>`;
+                    return `<div>${esc}</div>`;
+                }).join('');
+
+                // Keep summary label fresh with line count
+                summary.childNodes[summary.childNodes.length - 1].textContent =
+                    ` Training Log  (${data.total} lines)`;
+
+                // Auto-scroll to bottom only if already near the bottom
+                if (wasAtBottom) body.scrollTop = body.scrollHeight;
+
+            } catch (e) { /* silent — log is optional */ }
+        }
+
+        // ── Export ────────────────────────────────────────────────────
+
+        function exportJSON() {
+            if (currentSession) window.location.href = `/api/sessions/${currentSession}/export/json`;
+        }
+
+        function exportCSV() {
+            if (currentSession) window.location.href = `/api/sessions/${currentSession}/export/csv`;
+        }
+
+        // ── Training control bar ──────────────────────────────────────
+
+        function updateTrainingBar(status) {
+            const bar     = document.getElementById('trainingBar');
+            const dot     = document.getElementById('tbarDot');
+            const text    = document.getElementById('tbarText');
+            const stopBtn = document.getElementById('tbarStopBtn');
+
+            if (status === 'running' || status === 'starting') {
+                bar.style.display  = '';
+                dot.className      = 'tbar-dot';
+                text.textContent   = status === 'starting' ? 'Starting training…' : 'Training in progress';
+                stopBtn.style.display = '';
+                stopBtn.disabled   = false;
+            } else if (status === 'stopping') {
+                bar.style.display  = '';
+                dot.className      = 'tbar-dot stopping';
+                text.textContent   = 'Stopping — finishing current run…';
+                stopBtn.style.display = 'none';
+            } else {
+                bar.style.display  = 'none';
+            }
+        }
+
+        async function dashStopTraining() {
+            const btn = document.getElementById('tbarStopBtn');
+            btn.disabled = true;
+            try {
+                const res = await fetch('/api/runs/stop', { method: 'POST' });
+                if (res.ok) {
+                    document.getElementById('tbarDot').className = 'tbar-dot stopping';
+                    document.getElementById('tbarText').textContent = 'Stopping — finishing current run…';
+                    btn.style.display = 'none';
+                }
+            } catch { btn.disabled = false; }
+        }
+
+        // ── Context line ──────────────────────────────────────────────
+
+        function updateSessionContext(status) {
+            const el = document.getElementById('sessionContext');
+            const active = status === 'running' || status === 'starting' || status === 'stopping';
+            if (active && (activeSettings.model || activeSettings.train_data)) {
+                const model   = activeSettings.model      || '—';
+                const dataset = activeSettings.train_data || '—';
+                // Show just the filename, not the full path
+                const datasetShort = dataset.split('/').pop();
+                el.innerHTML = `<span class="ctx-model">${model}</span>`
+                             + `<span class="ctx-sep">·</span>`
+                             + `<span>${datasetShort}</span>`;
+            } else {
+                el.innerHTML = `<a href="/settings">Configure your parameter search in Configuration →</a>`;
+            }
+        }
+
+        // ── Theme ─────────────────────────────────────────────────────
+        function toggleTheme() {
+            const light = document.body.classList.toggle('light');
+            localStorage.setItem('auto-sft-theme', light ? 'light' : 'dark');
+            document.getElementById('themeToggle').textContent = light ? '🌋' : '🌴';
+        }
+        if (document.body.classList.contains('light'))
+            document.getElementById('themeToggle').textContent = '🌋';
+
+        // ── Bootstrap ─────────────────────────────────────────────────
+
+        // Fetch settings once so we can show model/dataset in the context line
+        fetch('/api/settings').then(r => r.json()).then(s => { activeSettings = s; }).catch(() => {});
+
+        loadLatestSession();
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowLeft') prevSample();
+            if (e.key === 'ArrowRight') nextSample();
+        });
+    </script>
+</body>
+</html>
