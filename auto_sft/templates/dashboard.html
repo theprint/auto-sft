@@ -178,6 +178,17 @@
             gap: 6px;
         }
         .criterion-summary::-webkit-details-marker { display: none; }
+        .criterion-cat { color: #888; }
+        .criterion-warn {
+            margin-top: 8px;
+            padding: 9px 12px;
+            border-radius: 6px;
+            font-size: 12px;
+            line-height: 1.55;
+            background: rgba(251, 191, 36, 0.08);
+            border: 1px solid rgba(251, 191, 36, 0.35);
+            color: #fbbf24;
+        }
         .criterion-summary::before {
             content: '▶';
             font-size: 9px;
@@ -496,6 +507,7 @@
         body.light .best-run-card-meta { color: #407058; }
         body.light .criterion-summary { color: #407058; }
         body.light .criterion-text { background: #f0faf6; border-color: #c0e0d0; color: #284838; }
+        body.light .criterion-warn { background: #fffbeb; border-color: #fbbf24; color: #b45309; }
         body.light .analysis-card { background: #eff6ff; border-color: #93c5fd; }
         body.light .analysis-card-title { color: #2563eb; }
         body.light .analysis-card p { color: #1e40af; }
@@ -619,7 +631,8 @@
         </div>
 
         <details class="criterion-block" id="criterionBlock" style="display:none">
-            <summary class="criterion-summary">Active Evaluation Criterion</summary>
+            <summary class="criterion-summary">Active Evaluation Criterion<span class="criterion-cat" id="criterionCat"></span></summary>
+            <div class="criterion-warn" id="criterionWarn" style="display:none"></div>
             <div class="criterion-text" id="criterionText"></div>
         </details>
 
@@ -834,14 +847,7 @@
                 }
 
                 // Adaptive criterion block
-                const criterionBlock = document.getElementById('criterionBlock');
-                const criterionText  = document.getElementById('criterionText');
-                if (state.adaptive_criterion) {
-                    criterionBlock.style.display = 'block';
-                    criterionText.textContent = state.adaptive_criterion;
-                } else {
-                    criterionBlock.style.display = 'none';
-                }
+                renderCriterion(state);
 
                 // Feature 6: Analysis card
                 if (state.analysis) {
@@ -871,6 +877,65 @@
                 }
             } catch (e) {
                 console.error('Failed to load session:', e);
+            }
+        }
+
+        // ── Active criterion ──────────────────────────────────────────
+
+        const CRITERIA_DISPLAY_NAMES = {
+            conversational:   'Conversational Quality',
+            helpful:          'Helpfulness',
+            anti_sycophantic: 'Anti-Sycophantic Honesty',
+            persona:          'Persona Consistency',
+            task_accuracy:    'Task Accuracy',
+            coherence:        'Coherence & Clarity',
+        };
+
+        // Mirrors eval.criterion_category() — lets the dashboard label sessions
+        // logged before criterion_category was recorded in state.json.
+        function criterionCategory(text) {
+            const norm = s => (s || '').toLowerCase().replace(/&/g, ' and ')
+                .replace(/[^a-z0-9]+/g, ' ').trim();
+            const head = norm((text || '').trim().split('\n').slice(0, 3).join(' '));
+            for (const key of Object.keys(CRITERIA_DISPLAY_NAMES)) {
+                if (head.includes(norm(CRITERIA_DISPLAY_NAMES[key]))) return key;
+            }
+            return null;
+        }
+
+        function renderCriterion(state) {
+            const block = document.getElementById('criterionBlock');
+            const textEl = document.getElementById('criterionText');
+            const catEl  = document.getElementById('criterionCat');
+            const warnEl = document.getElementById('criterionWarn');
+
+            if (!state.adaptive_criterion) {
+                block.style.display = 'none';
+                return;
+            }
+            block.style.display = 'block';
+            textEl.textContent = state.adaptive_criterion;
+
+            const actual = state.criterion_category || criterionCategory(state.adaptive_criterion);
+            const wanted = state.configured_category;
+            const name = k => CRITERIA_DISPLAY_NAMES[k] || k;
+
+            // Name the category the judge is actually scoring on, right in the
+            // summary — the mismatch that started all this was invisible here.
+            const bits = [];
+            if (actual) bits.push(name(actual));
+            if (state.criterion_source === 'custom') bits.push('custom');
+            catEl.textContent = bits.length ? '  ·  ' + bits.join('  ·  ') : '';
+
+            if (actual && wanted && actual !== wanted) {
+                warnEl.textContent =
+                    '⚠ This session is being scored on "' + name(actual) +
+                    '", but the configured Evaluation Criteria is "' + name(wanted) +
+                    '". A custom criterion overrides the setting, so every run in this ' +
+                    'session is judged on the rubric below.';
+                warnEl.style.display = 'block';
+            } else {
+                warnEl.style.display = 'none';
             }
         }
 

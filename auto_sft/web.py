@@ -24,6 +24,56 @@ except ImportError:
     pass
 
 
+def _criterion_conflicts(
+    criterion_text: str,
+    configured_criteria: str,
+    stamped_criteria: str = "",
+    stamped_train_data: str = "",
+    configured_train_data: str = "",
+) -> list:
+    """Describe every detectable way a custom criterion contradicts settings.
+
+    Returns a list of {kind, expected, actual} dicts — empty when the criterion
+    is consistent with the current configuration. Two independent signals are
+    used, so the check still works when the client sends no provenance:
+      * the rubric's own header text vs the configured category
+      * the stamped provenance (category + dataset) vs current settings
+    """
+    from .eval import criterion_category, CRITERIA_DISPLAY_NAMES
+
+    def display(key: str) -> str:
+        return CRITERIA_DISPLAY_NAMES.get(key, (key or "").replace("_", " ").title())
+
+    conflicts = []
+
+    # Signal 1 — what the rubric says about itself. Works for any criterion,
+    # including ones typed by hand or submitted straight to the API.
+    claimed = criterion_category(criterion_text)
+    if claimed and claimed != configured_criteria:
+        conflicts.append({
+            "kind": "category",
+            "expected": display(configured_criteria),
+            "actual": display(claimed),
+        })
+
+    # Signal 2 — provenance stamped by the client at generation time. Catches a
+    # criterion generated for a different dataset, which the header can't reveal.
+    if stamped_criteria and stamped_criteria != configured_criteria and not conflicts:
+        conflicts.append({
+            "kind": "category",
+            "expected": display(configured_criteria),
+            "actual": display(stamped_criteria),
+        })
+    if stamped_train_data and configured_train_data and stamped_train_data != configured_train_data:
+        conflicts.append({
+            "kind": "dataset",
+            "expected": configured_train_data,
+            "actual": stamped_train_data,
+        })
+
+    return conflicts
+
+
 # Template setup
 TEMPLATE_DIR = Path(__file__).parent / "templates"
 jinja_env = Environment(
@@ -310,6 +360,13 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
     # API: Training controls
     class TrainStartRequest(BaseModel):
         custom_criterion: str = ""
+        # Provenance of the criterion, sent by the settings page so the server can
+        # tell a deliberate override from a stale cached one. Both optional —
+        # the header check below works even when they're absent (CLI, old client).
+        criterion_criteria: str = ""    # category it was generated for
+        criterion_train_data: str = ""  # dataset it was generated from
+        # Set once the user has seen the mismatch warning and chosen to proceed.
+        force_criterion: bool = False
 
     @app.post("/api/runs/start")
     async def start_training(background_tasks: BackgroundTasks, body: TrainStartRequest = Body(TrainStartRequest())):
@@ -332,6 +389,28 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
                     "Upload it via the Settings page or check the path."
                 )
 
+        # A custom criterion overrides eval_criteria outright, so a stale one
+        # silently optimises the whole search for the wrong objective. Refuse to
+        # start on a detectable contradiction unless the user has confirmed it.
+        if body.custom_criterion.strip() and not body.force_criterion:
+            conflicts = _criterion_conflicts(
+                body.custom_criterion,
+                settings.get("eval_criteria", "conversational"),
+                body.criterion_criteria,
+                body.criterion_train_data,
+                train_data,
+            )
+            if conflicts:
+                raise HTTPException(409, {
+                    "error": "criterion_mismatch",
+                    "conflicts": conflicts,
+                    "message": (
+                        "The scoring criterion does not match your current settings. "
+                        "A custom criterion overrides the Evaluation Criteria dropdown "
+                        "entirely, so the search would be scored on the criterion below."
+                    ),
+                })
+
         session_id = datetime.now().strftime("%Y%m%d_%H%M%S")
 
         # Write initial state.json immediately so the dashboard shows the session
@@ -349,6 +428,7 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
                 "best_score": 0.0,
                 "status": "starting",
                 "updated_at": datetime.now().isoformat(),
+                "configured_category": settings.get("eval_criteria", "conversational"),
             }, f, indent=2)
 
         # Persist custom criterion for the subprocess (written to session dir)
@@ -417,7 +497,14 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
                 raw,
                 eval_criteria,
             )
-            return {"criterion": criterion}
+            # Return the provenance alongside the text so the client can stamp it
+            # and later detect that the criterion has gone stale.
+            return {
+                "criterion": criterion,
+                "eval_criteria": eval_criteria,
+                "train_data": train_data,
+                "generated_at": datetime.now().isoformat(timespec="seconds"),
+            }
         except RubricGenerationError as e:
             raise HTTPException(500, f"LLM returned an invalid rubric: {e}")
         except HTTPException:

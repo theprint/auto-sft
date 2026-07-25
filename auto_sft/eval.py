@@ -1,6 +1,7 @@
 """Evaluation via OpenAI-compatible API."""
 
 import os
+import re
 import time
 import random
 from dataclasses import dataclass
@@ -18,6 +19,44 @@ CRITERIA_DISPLAY_NAMES = {
     "task_accuracy":  "Task Accuracy",
     "coherence":      "Coherence & Clarity",
 }
+
+def criterion_header(criteria_name: str) -> str:
+    """The exact first line every generated rubric is instructed to open with."""
+    display = CRITERIA_DISPLAY_NAMES.get(
+        criteria_name, criteria_name.replace("_", " ").title()
+    )
+    return f"Rate this response on a scale of 1-10 for {display}."
+
+
+def _normalise(text: str) -> str:
+    """Lowercase, spell out '&', collapse everything else to single spaces."""
+    return re.sub(r"[^a-z0-9]+", " ", (text or "").lower().replace("&", " and ")).strip()
+
+
+def criterion_category(criterion_text: str) -> Optional[str]:
+    """Which criteria key does this rubric's own header claim?
+
+    Returns the key (e.g. "coherence"), or None when the header names no
+    known category — a hand-written rubric is under no obligation to
+    follow the generated format.
+    """
+    head = _normalise("\n".join((criterion_text or "").strip().splitlines()[:3]))
+    for key, display in CRITERIA_DISPLAY_NAMES.items():
+        if _normalise(display) in head:
+            return key
+    return None
+
+
+def criterion_matches(criterion_text: str, criteria_name: str) -> bool:
+    """True when a rubric's header agrees with the configured category.
+
+    A rubric whose header names no known category passes — only a
+    positive contradiction (header says Helpfulness, settings say
+    Coherence) is treated as a mismatch.
+    """
+    found = criterion_category(criterion_text)
+    return found is None or found == criteria_name
+
 
 # Per-criterion focus hints tell the LLM what to look for in the dataset examples
 CRITERIA_FOCUS = {

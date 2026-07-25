@@ -21,7 +21,10 @@ from peft import LoraConfig, get_peft_model, TaskType
 from datasets import Dataset
 
 from .params import ExperimentConfig, config_hash
-from .eval import Evaluator, EvalConfig, load_eval_samples, generate_adaptive_criterion
+from .eval import (
+    Evaluator, EvalConfig, load_eval_samples, generate_adaptive_criterion,
+    criterion_category, criterion_matches, CRITERIA_DISPLAY_NAMES,
+)
 from .logger import RunLogger, RunResult, EvalSample, print_run_summary
 from .data.loader import load_training_data
 
@@ -130,8 +133,26 @@ class AutoSFTLoop:
         # Criterion: use custom override if provided, otherwise auto-generate
         if config.custom_criterion:
             self.evaluator.criteria_prompt = config.custom_criterion
-            self.logger.set_adaptive_criterion(config.custom_criterion)
+            claimed = criterion_category(config.custom_criterion)
+            self.logger.set_adaptive_criterion(
+                config.custom_criterion,
+                source="custom",
+                category=claimed,
+                configured_category=config.eval_criteria,
+            )
             print("[loop] Using user-provided custom criterion")
+            # A custom criterion overrides --eval-criteria entirely. When the two
+            # disagree the search silently optimises for the wrong objective, so
+            # say so loudly rather than burying it.
+            if not criterion_matches(config.custom_criterion, config.eval_criteria):
+                want = CRITERIA_DISPLAY_NAMES.get(config.eval_criteria, config.eval_criteria)
+                got  = CRITERIA_DISPLAY_NAMES.get(claimed, claimed)
+                print("[loop] " + "!" * 60)
+                print(f"[loop] WARNING: criterion mismatch — scoring on '{got}', "
+                      f"but --eval-criteria is '{want}'.")
+                print(f"[loop] The custom criterion wins. Every run this session will be "
+                      f"judged on '{got}'.")
+                print("[loop] " + "!" * 60)
         else:
             print(f"[loop] Generating dataset-adapted criterion for '{config.eval_criteria}'...")
             try:
@@ -146,7 +167,12 @@ class AutoSFTLoop:
                     criteria_name=config.eval_criteria,
                 )
                 self.evaluator.criteria_prompt = adaptive
-                self.logger.set_adaptive_criterion(adaptive)
+                self.logger.set_adaptive_criterion(
+                    adaptive,
+                    source="adaptive",
+                    category=criterion_category(adaptive),
+                    configured_category=config.eval_criteria,
+                )
                 print("[loop] Adaptive criterion active")
             except Exception as e:
                 print(f"[loop] Adaptive criterion generation failed, using default: {e}")

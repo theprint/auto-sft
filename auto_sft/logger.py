@@ -79,7 +79,10 @@ class RunLogger:
         self.best_score = 0.0
         self.best_result: Optional[RunResult] = None
         self.adaptive_criterion: Optional[str] = None
-        
+        self.criterion_source: Optional[str] = None       # "adaptive" | "custom"
+        self.criterion_category: Optional[str] = None     # what the rubric header claims
+        self.configured_category: Optional[str] = None    # what settings asked for
+
         # Progress tracking
         self.max_runs = 0
         self.max_hours = 0.0
@@ -113,6 +116,9 @@ class RunLogger:
             "status": "running",
             "updated_at": datetime.now().isoformat(),
             "adaptive_criterion": self.adaptive_criterion,
+            "criterion_source": self.criterion_source,
+            "criterion_category": self.criterion_category,
+            "configured_category": self.configured_category,
         }
         with open(self.state_file, "w") as f:
             json.dump(state, f, indent=2)
@@ -252,9 +258,24 @@ class RunLogger:
         with open(self.state_file, "w") as f:
             json.dump(state, f, indent=2)
 
-    def set_adaptive_criterion(self, text: str) -> None:
-        """Store the generated adaptive criterion in state.json for UI display."""
+    def set_adaptive_criterion(
+        self,
+        text: str,
+        source: str = "adaptive",
+        category: Optional[str] = None,
+        configured_category: Optional[str] = None,
+    ) -> None:
+        """Store the active criterion in state.json for UI display.
+
+        `source` is "adaptive" (generated this session) or "custom" (supplied
+        by the user). `category` is the criteria key the rubric's own header
+        claims; `configured_category` is what settings asked for. The UI
+        compares the two so a mismatched rubric is visible rather than silent.
+        """
         self.adaptive_criterion = text
+        self.criterion_source = source
+        self.criterion_category = category
+        self.configured_category = configured_category
         self._write_state()
 
     def set_analysis(self, text: str) -> None:

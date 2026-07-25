@@ -325,6 +325,32 @@
             margin-top: 6px;
             line-height: 1.5;
         }
+        /* Provenance stamp — what this criterion was generated for. Without it a
+           cached criterion silently overrides the dropdown. */
+        .criterion-stamp {
+            font-size: 11px;
+            color: #777;
+            margin: 0 0 6px 0;
+            line-height: 1.5;
+            padding: 5px 9px;
+            border-radius: 5px;
+            background: #1a1a1a;
+            border: 1px solid #2e2e2e;
+        }
+        .criterion-stamp.stale {
+            color: #fbbf24;
+            background: rgba(251, 191, 36, 0.08);
+            border-color: rgba(251, 191, 36, 0.35);
+        }
+        .criterion-stamp .stamp-fix {
+            background: none;
+            border: none;
+            color: inherit;
+            font: inherit;
+            text-decoration: underline;
+            cursor: pointer;
+            padding: 0 0 0 4px;
+        }
 
         /* ── Theme toggle ──────────────────────────────────────────────── */
         .theme-toggle {
@@ -371,6 +397,8 @@
         body.light .form-group small { color: #609878; }
         body.light .form-group small a { color: #0d9488; }
         body.light #criteria-description { color: #507868; }
+        body.light .criterion-stamp { background: #f0faf6; border-color: #c0e0d0; color: #507868; }
+        body.light .criterion-stamp.stale { background: #fffbeb; border-color: #fbbf24; color: #b45309; }
         body.light input[type=checkbox] { accent-color: #0d9488; }
         body.light .btn { color: #fff; }
         body.light .btn-primary { background: #0d9488; }
@@ -561,8 +589,9 @@
                         <button type="button" class="btn-clear-crit" id="clearCriterionBtn" onclick="clearCriterion()" style="display:none">Clear</button>
                         <span class="criterion-status" id="criterionStatus"></span>
                     </div>
+                    <p class="criterion-stamp" id="criterionStamp" style="display:none"></p>
                     <textarea id="criterionTextarea" placeholder="Leave blank to auto-generate at search start — or click Generate Preview to review and edit the criterion that will be used."></textarea>
-                    <p class="criterion-hint">If non-empty, this criterion is used as-is (adaptive generation is skipped). Changes here are saved in your browser and sent to the server when you start a search.</p>
+                    <p class="criterion-hint">If non-empty, this criterion is used as-is — it <strong>overrides the Evaluation Criteria dropdown above</strong> and adaptive generation is skipped. Changes here are saved in your browser and sent to the server when you start a search.</p>
                 </div>
 
                 <div class="form-group">
@@ -744,7 +773,11 @@
         }
 
         const criteriaSelect = document.getElementById('evalCriteriaSelect');
-        criteriaSelect.addEventListener('change', () => updateCriteriaDescription(criteriaSelect.value));
+        criteriaSelect.addEventListener('change', () => {
+            updateCriteriaDescription(criteriaSelect.value);
+            // The cached criterion may have been generated for the old category.
+            renderCriterionStamp();
+        });
 
         // ── GGUF quant chips ──────────────────────────────────────────
         function toggleGgufOptions() {
@@ -863,7 +896,8 @@
         async function resetSettings() {
             if (!confirm('Reset all settings to defaults?')) return;
             await fetch('/api/settings/reset', { method: 'POST' });
-            loadSettings();
+            await loadSettings();
+            renderCriterionStamp();
         }
 
         // ── Training controls ─────────────────────────────────────────
@@ -904,15 +938,70 @@
         // ── Criterion preview ─────────────────────────────────────────
         const CRITERION_KEY = 'auto-sft-custom-criterion';
 
+        const CRITERIA_DISPLAY_NAMES = {
+            conversational:   'Conversational Quality',
+            helpful:          'Helpfulness',
+            anti_sycophantic: 'Anti-Sycophantic Honesty',
+            persona:          'Persona Consistency',
+            task_accuracy:    'Task Accuracy',
+            coherence:        'Coherence & Clarity',
+        };
+
+        function displayName(key) {
+            return CRITERIA_DISPLAY_NAMES[key] || key || '';
+        }
+
+        function escapeHtml(s) {
+            return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+                ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        }
+
+        // Mirrors eval.criterion_category() — a generated rubric names its own
+        // category in the header, which is the one signal that survives even a
+        // hand-edited or hand-pasted criterion.
+        function normaliseCriterion(text) {
+            return (text || '').toLowerCase().replace(/&/g, ' and ')
+                .replace(/[^a-z0-9]+/g, ' ').trim();
+        }
+
+        function criterionCategory(text) {
+            const head = normaliseCriterion((text || '').trim().split('\n').slice(0, 3).join(' '));
+            for (const key of Object.keys(CRITERIA_DISPLAY_NAMES)) {
+                if (head.includes(normaliseCriterion(CRITERIA_DISPLAY_NAMES[key]))) return key;
+            }
+            return null;
+        }
+
+        // Stored shape: { text, criteria, train_data, generated_at, edited }.
+        // Older builds stored a bare string — read those without losing the text.
+        function loadCriterion() {
+            const raw = localStorage.getItem(CRITERION_KEY);
+            if (!raw) return { text: '' };
+            try {
+                const obj = JSON.parse(raw);
+                if (obj && typeof obj === 'object' && typeof obj.text === 'string') return obj;
+            } catch (e) { /* legacy plain-text value — fall through */ }
+            return { text: raw };
+        }
+
+        function saveCriterion(obj) {
+            localStorage.setItem(CRITERION_KEY, JSON.stringify(obj));
+        }
+
         function initCriterion() {
             const ta = document.getElementById('criterionTextarea');
-            const saved = localStorage.getItem(CRITERION_KEY) || '';
-            ta.value = saved;
+            ta.value = loadCriterion().text || '';
             syncCriterionUI();
             ta.addEventListener('input', () => {
-                localStorage.setItem(CRITERION_KEY, ta.value);
+                const cur = loadCriterion();
+                saveCriterion(Object.assign({}, cur, { text: ta.value, edited: true }));
                 syncCriterionUI();
             });
+            // A criterion is only valid relative to the category and dataset it was
+            // built for — re-check the moment either one changes.
+            const form = document.getElementById('settingsForm');
+            const td = form.elements['train_data'];
+            if (td) td.addEventListener('input', renderCriterionStamp);
         }
 
         function syncCriterionUI() {
@@ -929,6 +1018,58 @@
                 st.textContent = 'auto-generate on start';
                 st.className = 'criterion-status';
             }
+            renderCriterionStamp();
+        }
+
+        // Show what this criterion was built for, and shout when that no longer
+        // matches the current settings. Silence here is what let an 11-day-old
+        // rubric override the dropdown unnoticed.
+        function renderCriterionStamp() {
+            const stamp = document.getElementById('criterionStamp');
+            const ta    = document.getElementById('criterionTextarea');
+            const form  = document.getElementById('settingsForm');
+            if (!stamp || !ta || !form) return;
+
+            const text = ta.value.trim();
+            if (!text) { stamp.style.display = 'none'; return; }
+
+            const stored       = loadCriterion();
+            const nowCriteria  = form.elements['eval_criteria'].value;
+            const nowTrainData = (form.elements['train_data'] || {}).value || '';
+
+            const claimed = criterionCategory(text);
+            const conflicts = [];
+            if (claimed && claimed !== nowCriteria) {
+                conflicts.push('scores <strong>' + escapeHtml(displayName(claimed)) +
+                    '</strong>, but the dropdown above says <strong>' +
+                    escapeHtml(displayName(nowCriteria)) + '</strong>');
+            } else if (stored.criteria && stored.criteria !== nowCriteria) {
+                conflicts.push('was generated for <strong>' + escapeHtml(displayName(stored.criteria)) +
+                    '</strong>, but the dropdown above says <strong>' +
+                    escapeHtml(displayName(nowCriteria)) + '</strong>');
+            }
+            if (stored.train_data && nowTrainData && stored.train_data !== nowTrainData) {
+                conflicts.push('was generated from <strong>' + escapeHtml(stored.train_data) +
+                    '</strong>, but the dataset is now <strong>' + escapeHtml(nowTrainData) + '</strong>');
+            }
+
+            if (conflicts.length) {
+                stamp.className = 'criterion-stamp stale';
+                stamp.innerHTML = '⚠ This criterion ' + conflicts.join('; and it ') +
+                    '. It overrides the dropdown, so the search would be scored on the text below.' +
+                    '<button type="button" class="stamp-fix" onclick="generateCriterion()">Regenerate</button>' +
+                    '<button type="button" class="stamp-fix" onclick="clearCriterion()">Clear</button>';
+            } else {
+                const parts = [];
+                if (stored.criteria)     parts.push(escapeHtml(displayName(stored.criteria)));
+                if (stored.train_data)   parts.push(escapeHtml(stored.train_data));
+                if (stored.generated_at) parts.push(escapeHtml(String(stored.generated_at).replace('T', ' ')));
+                stamp.className = 'criterion-stamp';
+                stamp.innerHTML = parts.length
+                    ? 'Generated for ' + parts.join(' · ') + (stored.edited ? ' · edited since' : '')
+                    : 'Hand-written criterion — no generation provenance recorded.';
+            }
+            stamp.style.display = '';
         }
 
         async function generateCriterion() {
@@ -958,7 +1099,14 @@
                     const data = await res.json();
                     const ta = document.getElementById('criterionTextarea');
                     ta.value = data.criterion;
-                    localStorage.setItem(CRITERION_KEY, data.criterion);
+                    // Stamp the provenance so staleness is detectable later.
+                    saveCriterion({
+                        text:         data.criterion,
+                        criteria:     data.eval_criteria || overrides.eval_criteria,
+                        train_data:   data.train_data    || overrides.train_data,
+                        generated_at: data.generated_at  || new Date().toISOString().slice(0, 19),
+                        edited:       false,
+                    });
                     syncCriterionUI();
                 } else {
                     const err = await res.json();
@@ -981,28 +1129,38 @@
             syncCriterionUI();
         }
 
-        async function startTraining() {
+        async function startTraining(force) {
             const btn = document.getElementById('startBtn');
             const errEl = document.getElementById('startError');
             btn.disabled = true;
             btn.textContent = 'Starting...';
             errEl.style.display = 'none';
 
-            const customCriterion = (localStorage.getItem(CRITERION_KEY) || '').trim();
+            const stored = loadCriterion();
 
             try {
                 const res = await fetch('/api/runs/start', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ custom_criterion: customCriterion }),
+                    body: JSON.stringify({
+                        custom_criterion:     (stored.text || '').trim(),
+                        criterion_criteria:   stored.criteria   || '',
+                        criterion_train_data: stored.train_data || '',
+                        force_criterion:      force === true,
+                    }),
                 });
                 if (res.ok) {
                     window.location.href = '/';
+                    return;
+                }
+                const err = await res.json();
+                btn.disabled = false;
+                btn.textContent = '\u25B6 Start Training';
+                const detail = err.detail;
+                if (res.status === 409 && detail && detail.error === 'criterion_mismatch') {
+                    renderCriterionMismatch(detail);
                 } else {
-                    const err = await res.json();
-                    btn.disabled = false;
-                    btn.textContent = '\u25B6 Start Training';
-                    errEl.textContent = err.detail || 'Failed to start training.';
+                    errEl.textContent = (detail && detail.message) || detail || 'Failed to start training.';
                     errEl.style.display = 'block';
                 }
             } catch (e) {
@@ -1011,6 +1169,36 @@
                 errEl.textContent = 'Could not reach the server.';
                 errEl.style.display = 'block';
             }
+        }
+
+        // The server refused to start on a criterion that contradicts settings.
+        // Spell out the contradiction and make the user pick, rather than
+        // silently running the search against the wrong rubric.
+        function renderCriterionMismatch(detail) {
+            const errEl = document.getElementById('startError');
+            const rows = (detail.conflicts || []).map(c =>
+                c.kind === 'dataset'
+                    ? '<li>Generated from dataset <strong>' + escapeHtml(c.actual) +
+                      '</strong>, but you are training on <strong>' + escapeHtml(c.expected) + '</strong></li>'
+                    : '<li>Scores <strong>' + escapeHtml(c.actual) +
+                      '</strong>, but Evaluation Criteria is set to <strong>' + escapeHtml(c.expected) + '</strong></li>'
+            ).join('');
+            errEl.innerHTML =
+                '<strong>Refusing to start \u2014 the scoring criterion does not match your settings.</strong>' +
+                '<ul style="margin:6px 0 8px 18px;padding:0;line-height:1.6">' + rows + '</ul>' +
+                'A custom criterion overrides the dropdown entirely, so every run would be judged on it.' +
+                '<div style="margin-top:9px;display:flex;gap:8px;flex-wrap:wrap">' +
+                '<button type="button" class="btn btn-primary" onclick="regenerateAndStart()">Regenerate for current settings</button>' +
+                '<button type="button" class="btn btn-secondary" onclick="clearCriterion();startTraining()">Clear and auto-generate</button>' +
+                '<button type="button" class="btn btn-secondary" onclick="startTraining(true)">Use it anyway</button>' +
+                '</div>';
+            errEl.style.display = 'block';
+            errEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+
+        async function regenerateAndStart() {
+            await generateCriterion();
+            if ((loadCriterion().text || '').trim()) startTraining();
         }
 
         async function stopTraining() {
@@ -1101,10 +1289,13 @@
             document.getElementById('themeToggle').textContent = '🌋';
 
         // ── Bootstrap ─────────────────────────────────────────────────
-        loadSettings();
+        // initCriterion first so the textarea is populated, but the staleness
+        // check only means something once loadSettings() has filled the form —
+        // hence the re-render chained onto it.
+        initCriterion();
+        loadSettings().then(renderCriterionStamp);
         loadFiles();
         checkStatus();
-        initCriterion();
         setInterval(checkStatus, 5000);
     </script>
 </body>
