@@ -1,0 +1,24 @@
+# Keep the build context small. Without this, `COPY . .` ships ~83GB to the
+# daemon (finetuned models, uv cache, venv) before the build can even start.
+
+# Local Python environments and caches — reinstalled inside the image
+.venv/
+.uv-cache/
+__pycache__/
+*.pyc
+*.pyo
+unsloth_compiled_cache/
+
+# Runtime data — supplied by the bind mounts in docker-compose.yml
+runs/
+finetuned/
+best_configs/
+data/
+
+# Repo/tooling noise
+.git/
+.gitignore
+.claude/
+promo-video/
+auto-sft.zip
+*.log

@@ -1004,7 +1004,9 @@
             if (td) td.addEventListener('input', renderCriterionStamp);
         }
 
-        function syncCriterionUI() {
+        // Status line + Clear button only. Split out from syncCriterionUI so the
+        // stamp logic can refresh these without recursing back into itself.
+        function syncCriterionControls() {
             const ta  = document.getElementById('criterionTextarea');
             const clr = document.getElementById('clearCriterionBtn');
             const st  = document.getElementById('criterionStatus');
@@ -1018,12 +1020,18 @@
                 st.textContent = 'auto-generate on start';
                 st.className = 'criterion-status';
             }
+        }
+
+        function syncCriterionUI() {
+            syncCriterionControls();
             renderCriterionStamp();
         }
 
-        // Show what this criterion was built for, and shout when that no longer
-        // matches the current settings. Silence here is what let an 11-day-old
-        // rubric override the dropdown unnoticed.
+        // A generated rubric is only valid for the category and dataset it was
+        // built from. Once either changes it is worthless, so discard it outright
+        // rather than parking stale text in the box and making the user arbitrate.
+        // Anything hand-written or hand-edited is never destroyed — that text is
+        // the user's work, so it gets a warning instead.
         function renderCriterionStamp() {
             const stamp = document.getElementById('criterionStamp');
             const ta    = document.getElementById('criterionTextarea');
@@ -1031,44 +1039,66 @@
             if (!stamp || !ta || !form) return;
 
             const text = ta.value.trim();
-            if (!text) { stamp.style.display = 'none'; return; }
+            if (!text) {
+                if (stamp.dataset.notice !== '1') stamp.style.display = 'none';
+                return;
+            }
+            delete stamp.dataset.notice;
 
             const stored       = loadCriterion();
             const nowCriteria  = form.elements['eval_criteria'].value;
             const nowTrainData = (form.elements['train_data'] || {}).value || '';
 
             const claimed = criterionCategory(text);
-            const conflicts = [];
-            if (claimed && claimed !== nowCriteria) {
-                conflicts.push('scores <strong>' + escapeHtml(displayName(claimed)) +
-                    '</strong>, but the dropdown above says <strong>' +
-                    escapeHtml(displayName(nowCriteria)) + '</strong>');
-            } else if (stored.criteria && stored.criteria !== nowCriteria) {
-                conflicts.push('was generated for <strong>' + escapeHtml(displayName(stored.criteria)) +
-                    '</strong>, but the dropdown above says <strong>' +
-                    escapeHtml(displayName(nowCriteria)) + '</strong>');
-            }
-            if (stored.train_data && nowTrainData && stored.train_data !== nowTrainData) {
-                conflicts.push('was generated from <strong>' + escapeHtml(stored.train_data) +
-                    '</strong>, but the dataset is now <strong>' + escapeHtml(nowTrainData) + '</strong>');
-            }
+            const staleFor  = (claimed && claimed !== nowCriteria) ? claimed
+                            : (stored.criteria && stored.criteria !== nowCriteria) ? stored.criteria
+                            : null;
+            const staleData = (stored.train_data && nowTrainData && stored.train_data !== nowTrainData)
+                            ? stored.train_data : null;
 
-            if (conflicts.length) {
+            if (staleFor || staleData) {
+                // Machine-generated and untouched → nothing of the user's to lose.
+                if (stored.criteria && stored.edited !== true) {
+                    const why = [];
+                    if (staleFor)  why.push(displayName(staleFor));
+                    if (staleData) why.push(staleData);
+                    ta.value = '';
+                    localStorage.removeItem(CRITERION_KEY);
+                    syncCriterionControls();
+                    stamp.className = 'criterion-stamp';
+                    stamp.dataset.notice = '1';
+                    stamp.innerHTML = 'Discarded a cached criterion generated for <strong>' +
+                        escapeHtml(why.join(' · ')) + '</strong> — it no longer matches these settings. ' +
+                        'A fresh one is generated automatically when the search starts.' +
+                        '<button type="button" class="stamp-fix" onclick="generateCriterion()">Preview it now</button>';
+                    stamp.style.display = '';
+                    return;
+                }
+                // Hand-written or edited — warn, never delete.
+                const bits = [];
+                if (staleFor) bits.push('scores <strong>' + escapeHtml(displayName(staleFor)) +
+                    '</strong>, but the dropdown above says <strong>' +
+                    escapeHtml(displayName(nowCriteria)) + '</strong>');
+                if (staleData) bits.push('was written against <strong>' + escapeHtml(staleData) +
+                    '</strong>, but the dataset is now <strong>' + escapeHtml(nowTrainData) + '</strong>');
                 stamp.className = 'criterion-stamp stale';
-                stamp.innerHTML = '⚠ This criterion ' + conflicts.join('; and it ') +
-                    '. It overrides the dropdown, so the search would be scored on the text below.' +
+                stamp.innerHTML = '⚠ Your edited criterion ' + bits.join('; and it ') +
+                    '. It overrides the dropdown, so the search would be scored on the text below. ' +
+                    'Left alone because you wrote it.' +
                     '<button type="button" class="stamp-fix" onclick="generateCriterion()">Regenerate</button>' +
                     '<button type="button" class="stamp-fix" onclick="clearCriterion()">Clear</button>';
-            } else {
-                const parts = [];
-                if (stored.criteria)     parts.push(escapeHtml(displayName(stored.criteria)));
-                if (stored.train_data)   parts.push(escapeHtml(stored.train_data));
-                if (stored.generated_at) parts.push(escapeHtml(String(stored.generated_at).replace('T', ' ')));
-                stamp.className = 'criterion-stamp';
-                stamp.innerHTML = parts.length
-                    ? 'Generated for ' + parts.join(' · ') + (stored.edited ? ' · edited since' : '')
-                    : 'Hand-written criterion — no generation provenance recorded.';
+                stamp.style.display = '';
+                return;
             }
+
+            const parts = [];
+            if (stored.criteria)     parts.push(escapeHtml(displayName(stored.criteria)));
+            if (stored.train_data)   parts.push(escapeHtml(stored.train_data));
+            if (stored.generated_at) parts.push(escapeHtml(String(stored.generated_at).replace('T', ' ')));
+            stamp.className = 'criterion-stamp';
+            stamp.innerHTML = parts.length
+                ? 'Generated for ' + parts.join(' · ') + (stored.edited ? ' · edited since' : '')
+                : 'Hand-written criterion — no generation provenance recorded.';
             stamp.style.display = '';
         }
 

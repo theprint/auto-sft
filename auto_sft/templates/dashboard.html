@@ -631,7 +631,7 @@
         </div>
 
         <details class="criterion-block" id="criterionBlock" style="display:none">
-            <summary class="criterion-summary">Active Evaluation Criterion<span class="criterion-cat" id="criterionCat"></span></summary>
+            <summary class="criterion-summary"><span id="criterionLabel">Evaluation Criterion</span><span class="criterion-cat" id="criterionCat"></span></summary>
             <div class="criterion-warn" id="criterionWarn" style="display:none"></div>
             <div class="criterion-text" id="criterionText"></div>
         </details>
@@ -904,10 +904,11 @@
         }
 
         function renderCriterion(state) {
-            const block = document.getElementById('criterionBlock');
+            const block  = document.getElementById('criterionBlock');
             const textEl = document.getElementById('criterionText');
             const catEl  = document.getElementById('criterionCat');
             const warnEl = document.getElementById('criterionWarn');
+            const labelEl = document.getElementById('criterionLabel');
 
             if (!state.adaptive_criterion) {
                 block.style.display = 'none';
@@ -916,23 +917,44 @@
             block.style.display = 'block';
             textEl.textContent = state.adaptive_criterion;
 
-            const actual = state.criterion_category || criterionCategory(state.adaptive_criterion);
-            const wanted = state.configured_category;
-            const name = k => CRITERIA_DISPLAY_NAMES[k] || k;
+            const status = String(state.status || '').toLowerCase();
+            const live   = status === 'running' || status === 'starting' || status === 'stopping';
+            const name   = k => CRITERIA_DISPLAY_NAMES[k] || k;
 
-            // Name the category the judge is actually scoring on, right in the
-            // summary — the mismatch that started all this was invisible here.
+            // "Active" is only true while the session is actually running. On a
+            // finished or interrupted session this is history, and saying
+            // otherwise reads as if it were the current configuration.
+            labelEl.textContent = live ? 'Active Evaluation Criterion' : 'Evaluation Criterion Used';
+
+            const actual = state.criterion_category || criterionCategory(state.adaptive_criterion);
+
+            // Name the category the judge actually scored on, right in the summary —
+            // the mismatch that started all this was invisible from here.
             const bits = [];
             if (actual) bits.push(name(actual));
             if (state.criterion_source === 'custom') bits.push('custom');
+            if (!live && status) bits.push(status);
             catEl.textContent = bits.length ? '  ·  ' + bits.join('  ·  ') : '';
 
-            if (actual && wanted && actual !== wanted) {
+            const recorded = state.configured_category;
+            const current  = activeSettings && activeSettings.eval_criteria;
+
+            if (actual && recorded && actual !== recorded) {
+                // The session recorded what was configured, so this is a real mismatch.
                 warnEl.textContent =
-                    '⚠ This session is being scored on "' + name(actual) +
-                    '", but the configured Evaluation Criteria is "' + name(wanted) +
+                    '⚠ This session ' + (live ? 'is being' : 'was') + ' scored on "' + name(actual) +
+                    '", but its configured Evaluation Criteria was "' + name(recorded) +
                     '". A custom criterion overrides the setting, so every run in this ' +
-                    'session is judged on the rubric below.';
+                    'session ' + (live ? 'is' : 'was') + ' judged on the rubric below.';
+                warnEl.style.display = 'block';
+            } else if (actual && !recorded && current && actual !== current) {
+                // Session predates mismatch recording — state what is known, and
+                // do not claim anything about what was configured at the time.
+                warnEl.textContent =
+                    'Note: this session was scored on "' + name(actual) +
+                    '". Your Evaluation Criteria setting is currently "' + name(current) +
+                    '". This run predates mismatch detection, so what was configured ' +
+                    'at the time was not recorded — it is shown here as history, not as your current setting.';
                 warnEl.style.display = 'block';
             } else {
                 warnEl.style.display = 'none';
@@ -1161,10 +1183,13 @@
 
         // ── Bootstrap ─────────────────────────────────────────────────
 
-        // Fetch settings once so we can show model/dataset in the context line
-        fetch('/api/settings').then(r => r.json()).then(s => { activeSettings = s; }).catch(() => {});
-
-        loadLatestSession();
+        // Fetch settings before the first render — the criterion block uses them to
+        // caption sessions that predate provenance recording. Failure is non-fatal.
+        fetch('/api/settings')
+            .then(r => r.json())
+            .then(s => { activeSettings = s; })
+            .catch(() => {})
+            .finally(() => loadLatestSession());
 
         document.addEventListener('keydown', (e) => {
             if (e.key === 'ArrowLeft') prevSample();
