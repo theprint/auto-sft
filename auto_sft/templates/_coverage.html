@@ -1,0 +1,32 @@
+{# Shared coverage-estimate helpers, included inline inside an existing <script>
+   block by settings.html and finetune.html (no <script> tags of its own — this
+   snippet is spliced into a page's single script block, not a standalone one).
+   Mirrors auto_sft/budget.py's coverage_phrase()/coverage_range_phrase() — keep
+   the wording in step with it. Single copy so the two pages can't drift apart. #}
+function fmtInt(n) {
+    return (n == null) ? '—' : Number(n).toLocaleString('en-US');
+}
+
+function coveragePhrase(cov) {
+    if (cov == null) return 'coverage unknown';
+    if (cov < 0.005) return 'each entry will be seen less than 0.01 times';
+    const n = (Math.round(cov * 100) / 100).toString();
+    if (cov < 1) return `each entry will be seen ${n} times`;
+    if (Math.abs(cov - 1) < 0.005) return 'entries are seen once each';
+    return `entries are seen ${n} times each`;
+}
+
+function coverageRangePhrase(lo, hi) {
+    if (lo == null || hi == null) return 'coverage unknown';
+    if (Math.abs(hi - lo) < 0.005) return coveragePhrase(lo);
+    const f = v => (Math.round(v * 100) / 100).toString();
+    // Don't let a small-but-real fraction print as a flat "0".
+    return `each entry seen ${lo < 0.005 ? '<0.01' : f(lo)}–${f(hi)} times`;
+}
+
+function setInfo(el, html, cls) {
+    el.className = 'data-info shown' + (cls ? ' ' + cls : '');
+    el.innerHTML = html;
+}
+
+function hideInfo(el) { el.className = 'data-info'; el.innerHTML = ''; }

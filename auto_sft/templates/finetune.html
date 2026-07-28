@@ -133,6 +133,98 @@
         .hf-info a { color: #f97316; text-decoration: none; }
         .hf-info a:hover { text-decoration: underline; }
 
+        /* Dataset / budget facts — quieter than a label, louder than a footnote */
+        .data-info {
+            display: none;
+            font-size: 12px;
+            line-height: 1.55;
+            color: #8a8a8a;
+            background: #1a1a1a;
+            border-left: 3px solid #3a3a3a;
+            border-radius: 6px;
+            padding: 9px 12px;
+            margin-top: 12px;
+        }
+        .data-info.shown { display: block; }
+        .data-info.warn { border-left-color: #fbbf24; color: #fbbf24; }
+        .data-info strong { color: #ddd; font-weight: 600; }
+        .data-info.warn strong { color: inherit; }
+        body.light .data-info { background: #f0faf6; border-left-color: #a8d8c0; color: #407058; }
+        body.light .data-info strong { color: #0d2018; }
+        body.light .data-info.warn { border-left-color: #f59e0b; color: #b45309; }
+
+        /* Stage banner — what's happening right now, above the fold */
+        .stage-banner {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            background: #222;
+            border: 1px solid #2e2e2e;
+            border-left: 3px solid #555;
+            border-radius: 10px;
+            padding: 14px 20px;
+            margin-bottom: 16px;
+        }
+        .stage-banner.running  { border-left-color: #f97316; }
+        .stage-banner.done     { border-left-color: #4ade80; }
+        .stage-banner.failed   { border-left-color: #ef4444; }
+        .stage-dot {
+            width: 10px; height: 10px; border-radius: 50%;
+            background: #555; flex-shrink: 0;
+        }
+        .stage-banner.running .stage-dot { background: #f97316; animation: stagePulse 1.2s infinite; }
+        .stage-banner.done    .stage-dot { background: #4ade80; }
+        .stage-banner.failed  .stage-dot { background: #ef4444; }
+        @keyframes stagePulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+        .stage-main { flex: 1; min-width: 0; }
+        .stage-title {
+            font-size: 16px;
+            font-weight: 700;
+            color: #fff;
+            letter-spacing: -0.2px;
+        }
+        .stage-title .stage-count {
+            font-size: 12px;
+            font-weight: 600;
+            color: #f97316;
+            text-transform: uppercase;
+            letter-spacing: 0.8px;
+            margin-right: 8px;
+        }
+        .stage-banner.done .stage-title .stage-count { color: #4ade80; }
+        .stage-banner.failed .stage-title .stage-count { color: #ef4444; }
+        .stage-detail {
+            font-size: 12px;
+            color: #888;
+            margin-top: 3px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .stage-pct {
+            font-size: 20px;
+            font-weight: 800;
+            color: #f97316;
+            font-variant-numeric: tabular-nums;
+            flex-shrink: 0;
+        }
+        .stage-banner.done .stage-pct { color: #4ade80; }
+        .stage-banner.failed .stage-pct { display: none; }
+        body.light .stage-banner { background: #f5fdf9; border-color: #b8d8c8; border-left-color: #a0c8b4; }
+        body.light .stage-banner.running { border-left-color: #0d9488; }
+        body.light .stage-banner.done    { border-left-color: #16a34a; }
+        body.light .stage-banner.failed  { border-left-color: #dc2626; }
+        body.light .stage-dot { background: #a0c8b4; }
+        body.light .stage-banner.running .stage-dot { background: #0d9488; }
+        body.light .stage-banner.done    .stage-dot { background: #16a34a; }
+        body.light .stage-banner.failed  .stage-dot { background: #dc2626; }
+        body.light .stage-title { color: #061410; }
+        body.light .stage-title .stage-count { color: #0d9488; }
+        body.light .stage-banner.done .stage-title .stage-count { color: #16a34a; }
+        body.light .stage-detail { color: #407058; }
+        body.light .stage-pct { color: #0d9488; }
+        body.light .stage-banner.done .stage-pct { color: #16a34a; }
+
         /* Phase stepper */
         .phases {
             display: flex;
@@ -433,6 +525,17 @@
 
     <div id="mainContent" style="display:none">
 
+        <!-- Current stage, kept above the fold: the phase stepper further down
+             answers the same question but only after scrolling past two cards. -->
+        <div class="stage-banner" id="stageBanner" style="display:none">
+            <div class="stage-dot"></div>
+            <div class="stage-main">
+                <div class="stage-title" id="stageTitle"></div>
+                <div class="stage-detail" id="stageDetail"></div>
+            </div>
+            <div class="stage-pct" id="stagePct"></div>
+        </div>
+
         <div class="card">
             <div class="card-title">Winning Configuration</div>
             <div class="score-badge" id="scoreBadge"></div>
@@ -446,6 +549,10 @@
                 <button class="btn btn-primary" id="startBtn" onclick="startFinetune()">&#9654;&nbsp; Start Fine-tune</button>
                 <button class="btn btn-stop"    id="stopBtn"  onclick="stopFinetune()"  style="display:none">&#9632;&nbsp; Stop</button>
             </div>
+
+            <!-- What the budget means for this dataset: how it splits, and how
+                 many times each entry gets seen. -->
+            <div class="data-info" id="ftDataInfo"></div>
 
             <!-- HF upload info (shown when credentials are configured) -->
             <div class="hf-info" id="hfInfo" style="display:none">
@@ -472,6 +579,10 @@
                 <div class="pstat">
                     <span class="pstat-label">Loss</span>
                     <span class="pstat-value" id="statLoss">—</span>
+                </div>
+                <div class="pstat" id="pstatValLoss" style="display:none">
+                    <span class="pstat-label">Val loss</span>
+                    <span class="pstat-value" id="statValLoss" style="font-size:15px">—</span>
                 </div>
                 <div class="pstat" id="pstatPhase">
                     <span class="pstat-label">Phase</span>
@@ -581,9 +692,8 @@
             const sr = await fetch('/api/settings');
             cachedSettings = await sr.json();
             updateHfInfoRow();
-            const n = parseInt(cachedSettings.finetune_epochs);
             document.getElementById('epochLabel').innerHTML =
-                `Training for ${n} epoch${n !== 1 ? 's' : ''} — <a href="/settings" style="color:inherit;opacity:0.6;text-decoration:underline;text-underline-offset:2px;">see Configuration</a>`;
+                `Training for ${budgetLabel(cachedSettings)} — <a href="/settings" style="color:inherit;opacity:0.6;text-decoration:underline;text-underline-offset:2px;">see Configuration</a>`;
         } catch { /* ignore */ }
 
         try {
@@ -595,12 +705,109 @@
                 renderConfig(data);
                 buildPhaseRow(activePhaseDef);
                 await pollStatus();
+                // Estimate only if the poll didn't already show real figures.
+                if (!document.getElementById('ftDataInfo').classList.contains('shown'))
+                    renderBudgetEstimate();
             }
         } catch {
             document.getElementById('noConfig').style.display = 'block';
         }
         await loadMerges();
         await loadStorage();
+    }
+
+    // ── Dataset split + coverage ──────────────────────────────────────────────
+    // Before a run: estimated from the dataset size and the winning config's
+    // batch dimensions. During and after: whatever the run itself recorded,
+    // which is authoritative.
+
+    let winningTrainCfg = {};   // batch/grad-accum from the winning config
+
+    {% include "_coverage.html" %}
+
+    function showDataInfo(html, cls) {
+        setInfo(document.getElementById('ftDataInfo'), html, cls);
+    }
+
+    // Live figures from the run itself take precedence over any estimate.
+    function renderRunDataInfo(state) {
+        if (!state || (!state.data_summary && !state.coverage_note)) return false;
+        const bits = [];
+        if (state.data_summary)  bits.push(escLabel(state.data_summary));
+        if (state.coverage_note) {
+            const cov = state.coverage;
+            const warn = (typeof cov === 'number' && cov < 1);
+            bits.push((warn ? '⚠ ' : '') + escLabel(state.coverage_note));
+        }
+        showDataInfo(bits.join('<br>'),
+                     (typeof state.coverage === 'number' && state.coverage < 1) ? 'warn' : '');
+        return true;
+    }
+
+    async function renderBudgetEstimate() {
+        const s = cachedSettings || {};
+        const source = (s.train_data || '').trim();
+        if (!source) return;
+        let info = null;
+        try {
+            const params = new URLSearchParams({
+                source,
+                subset: s.train_subset || '',
+                eval_samples: String(s.eval_samples || 5),
+                validation_rows: String(s.validation_rows ?? 500),
+                eval_data: s.eval_data || '',
+            });
+            info = await (await fetch('/api/data/info?' + params.toString())).json();
+        } catch { return; }
+        if (!info || !info.train_rows) {
+            // Can't size the dataset — usually because it needs a subset, which
+            // would also stop the fine-tune from starting. Say so here rather
+            // than showing nothing.
+            if (info && info.error)
+                showDataInfo(`⚠ ${escLabel(info.error)} Fix this in `
+                           + `<a href="/settings" style="color:inherit">Configuration</a> `
+                           + `before starting.`, 'warn');
+            return;
+        }
+
+        const rows   = info.train_rows;
+        const steps  = parseInt(s.finetune_max_steps, 10);
+        const useSteps = String(s.finetune_budget || 'epochs') === 'steps' && steps > 0;
+        const batch  = winningTrainCfg.batch_size || 1;
+        const accum  = winningTrainCfg.gradient_accumulation_steps || 1;
+
+        const split = info.has_eval_data
+            ? `<strong>${fmtInt(rows)}</strong> training entries · evaluation comes from `
+              + `<code>${escLabel(s.eval_data)}</code>`
+            : `<strong>${fmtInt(info.rows)}</strong> entries · `
+              + `<strong>${fmtInt(info.holdout_rows)}</strong> held out for the before/after `
+              + `comparison · <strong>${fmtInt(rows)}</strong> for training`;
+
+        let cov, line;
+        if (useSteps) {
+            cov = steps * batch * accum / rows;
+            line = `${fmtInt(steps)} steps × ${batch} batch × ${accum} grad-accum `
+                 + `→ <strong>${escLabel(coveragePhrase(cov))}</strong>`;
+        } else {
+            cov = parseInt(s.finetune_epochs, 10) || 1;
+            line = `${cov} epoch(s) → <strong>${escLabel(coveragePhrase(cov))}</strong>`;
+        }
+        if (cov < 1) {
+            line += `<br>⚠ Not all training data will be seen. Examples are drawn at random `
+                  + `across the whole dataset.`;
+        }
+        showDataInfo(`${split}<br>${line}`, cov < 1 ? 'warn' : '');
+    }
+
+    // ── Budget label (epochs vs. fixed step count) ────────────────────────────
+    // Mirrors the server's rule: max steps only applies when the budget selector
+    // says "steps" and the value is positive.
+    function budgetLabel(settings) {
+        const steps = parseInt(settings.finetune_max_steps, 10);
+        if (String(settings.finetune_budget || 'epochs') === 'steps' && steps > 0)
+            return `${steps} step${steps !== 1 ? 's' : ''}`;
+        const n = parseInt(settings.finetune_epochs, 10) || 1;
+        return `${n} epoch${n !== 1 ? 's' : ''}`;
     }
 
     // ── HF info row ───────────────────────────────────────────────────────────
@@ -758,6 +965,7 @@
         const cfg   = data.config || data;
         const lora  = cfg.lora     || {};
         const train = cfg.training || {};
+        winningTrainCfg = train;
         document.getElementById('scoreBadge').textContent = `Best Score: ${(data.score ?? 0).toFixed(2)} / 10`;
         const items = [
             ['LoRA r',        lora.r],
@@ -806,19 +1014,23 @@
     }
 
     // ── Loss chart ────────────────────────────────────────────────────────────
-    function renderLossChart(history) {
+    // Training loss alone can fall forever while the model gets worse on unseen
+    // data, so the validation curve is drawn on the same axes — the two diverging
+    // is what overfitting looks like.
+    function renderLossChart(history, valHistory) {
         const wrap = document.getElementById('chartWrap');
         if (!history || history.length < 2) {
             wrap.innerHTML = '<div class="chart-placeholder">Loss curve will appear once training begins</div>';
             return;
         }
+        const val = (valHistory || []).filter(p => Array.isArray(p) && p.length === 2);
         const W = 900, H = 180;
         const PL = 52, PR = 16, PT = 14, PB = 28;
         const pw = W - PL - PR, ph = H - PT - PB;
 
-        const steps  = history.map(([s]) => s);
-        const losses = history.map(([, l]) => l);
-        const minS = steps[0], maxS = steps[steps.length - 1];
+        const steps  = history.map(([s]) => s).concat(val.map(([s]) => s));
+        const losses = history.map(([, l]) => l).concat(val.map(([, l]) => l));
+        const minS = Math.min(...steps), maxS = Math.max(...steps);
         const maxL = Math.max(...losses), minL = Math.min(...losses);
         const rangeL = maxL - minL || 0.001;
 
@@ -841,6 +1053,29 @@
             return `<text x="${xp.toFixed(1)}" y="${H-4}" text-anchor="middle" fill="#555" font-size="9">${Math.round(sv)}</text>`;
         }).join('');
 
+        // Validation loss: a lighter line with a dot per evaluation, plus a marker
+        // at its lowest point — the checkpoint early stopping would keep.
+        let valLine = '', valDots = '', bestMark = '', legend = '';
+        if (val.length) {
+            valLine = `<polyline points="${val.map(([s, l]) =>
+                `${sx(s).toFixed(1)},${sy(l).toFixed(1)}`).join(' ')}"
+                fill="none" stroke="#60a5fa" stroke-width="1.5" stroke-dasharray="4 3"
+                stroke-linejoin="round"/>`;
+            valDots = val.map(([s, l]) =>
+                `<circle cx="${sx(s).toFixed(1)}" cy="${sy(l).toFixed(1)}" r="2.2"
+                         fill="#60a5fa"><title>step ${s}: val loss ${l}</title></circle>`).join('');
+            const best = val.reduce((a, b) => (b[1] < a[1] ? b : a));
+            bestMark = `<circle cx="${sx(best[0]).toFixed(1)}" cy="${sy(best[1]).toFixed(1)}"
+                        r="4.5" fill="none" stroke="#4ade80" stroke-width="1.8">
+                        <title>best val loss ${best[1]} at step ${best[0]}</title></circle>`;
+            legend = `<text x="${PL + 4}" y="${PT + 10}" font-size="10" fill="#f97316">
+                        training loss</text>
+                      <text x="${PL + 92}" y="${PT + 10}" font-size="10" fill="#60a5fa">
+                        validation loss</text>
+                      <text x="${PL + 196}" y="${PT + 10}" font-size="10" fill="#4ade80">
+                        best</text>`;
+        }
+
         wrap.innerHTML = `
         <div class="chart-wrap">
           <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
@@ -854,6 +1089,7 @@
             <path d="${areaD}" fill="url(#lg)"/>
             <polyline points="${pts}" fill="none" stroke="#f97316" stroke-width="1.5"
                       stroke-linejoin="round" stroke-linecap="round"/>
+            ${valLine}${valDots}${bestMark}${legend}
           </svg>
         </div>`;
     }
@@ -905,6 +1141,8 @@
         }
         phasesInitialised = false; // will rebuild from server state
         setRunningUI(true);
+        // Say something immediately — the first poll is 3s away.
+        updateStageBanner('running', {}, 'setup');
         schedulePoll();
     }
 
@@ -940,11 +1178,13 @@
                 document.getElementById('progressCard').style.display = 'block';
                 updateProgress(state);
                 updatePhaseRow(phase, activePhaseDef);
-                renderLossChart(state.loss_history);
+                updateStageBanner('running', state, phase);
+                renderRunDataInfo(state);
+                renderLossChart(state.loss_history, state.val_loss_history);
                 renderSamples(state.samples, phase);
                 // Show phase-specific detail (e.g. "Quantising Q4_K_M…")
-                const detail = state.gguf_status || state.hf_upload_status || '';
-                document.getElementById('statPhaseDetail').textContent = detail || phaseLabel(phase);
+                document.getElementById('statPhaseDetail').textContent =
+                    liveDetail(state) || phaseLabel(phase);
                 loadFinetuneLog();
                 schedulePoll();
             } else if (status === 'complete') {
@@ -952,12 +1192,16 @@
                 document.getElementById('progressCard').style.display = 'block';
                 updateProgress(state);
                 updatePhaseRow('complete', activePhaseDef);
-                renderLossChart(state.loss_history);
+                updateStageBanner('complete', state, 'complete');
+                renderRunDataInfo(state);
+                document.getElementById('statPhaseDetail').textContent = phaseLabel('complete');
+                renderLossChart(state.loss_history, state.val_loss_history);
                 renderSamples(state.samples, 'complete');
                 showResultCard(state);
                 loadFinetuneLog();
             } else if (status === 'error') {
                 setRunningUI(false);
+                updateStageBanner('error', state, phase);
                 document.getElementById('errorCard').style.display = 'block';
                 loadFinetuneLog();
             }
@@ -1000,6 +1244,97 @@
     function phaseLabel(id) {
         const p = ALL_PHASES.find(p => p.id === id);
         return p ? p.label : id;
+    }
+
+    // ── Stage banner ──────────────────────────────────────────────────────────
+
+    // One-line description of what a phase is actually doing, so the banner
+    // says more than the stepper's two-word label.
+    const PHASE_DETAIL = {
+        setup:           'Loading the base model and tokenizer',
+        base_inference:  'Generating "before" responses for comparison',
+        training:        'Training the LoRA adapter',
+        tuned_inference: 'Generating "after" responses for comparison',
+        merging:         'Merging the adapter into a standalone 16-bit model',
+        gguf_conversion: 'Converting and quantising GGUF files',
+        hf_upload:       'Uploading to the HuggingFace Hub',
+        complete:        'All stages finished',
+    };
+
+    // gguf_status is a string while converting; hf_upload_status is a string
+    // while uploading but becomes a per-repo object once finished.
+    function liveDetail(state) {
+        for (const v of [state.gguf_status, state.hf_upload_status]) {
+            if (typeof v === 'string' && v.trim()) return v;
+        }
+        return '';
+    }
+
+    function updateStageBanner(status, state, phase) {
+        const banner = document.getElementById('stageBanner');
+        const title  = document.getElementById('stageTitle');
+        const detail = document.getElementById('stageDetail');
+        const pct    = document.getElementById('stagePct');
+
+        if (!status || status === 'idle') { banner.style.display = 'none'; return; }
+        banner.style.display = 'flex';
+
+        const total = activePhaseDef.length;
+        const idx   = activePhaseDef.findIndex(p => p.id === phase);   // -1 when unknown
+        const step  = state.current_step || 0;
+        const steps = state.total_steps  || 0;
+
+        if (status === 'error') {
+            banner.className = 'stage-banner failed';
+            title.innerHTML  = '<span class="stage-count">Failed</span>'
+                             + escLabel(phase ? phaseLabel(phase) : 'Fine-tune');
+            detail.textContent = state.error || 'See the fine-tune log below for the traceback.';
+            pct.textContent = '';
+            return;
+        }
+
+        if (status === 'complete') {
+            banner.className = 'stage-banner done';
+            title.innerHTML  = '<span class="stage-count">Done</span>Fine-tune complete';
+            const bits = [];
+            if (state.merged_path) bits.push('merged model saved');
+            const ggufCount = Object.keys(state.gguf_paths || {}).length;
+            if (ggufCount) bits.push(`${ggufCount} GGUF file${ggufCount !== 1 ? 's' : ''}`);
+            const hf = Object.values(state.hf_upload_status || {});
+            if (hf.length) bits.push(hf.every(h => h.ok) ? 'uploaded to HuggingFace'
+                                                         : 'HuggingFace upload failed');
+            detail.textContent = bits.join('  ·  ') || PHASE_DETAIL.complete;
+            pct.textContent = '100%';
+            return;
+        }
+
+        // Running
+        banner.className = 'stage-banner running';
+        const label = phase ? phaseLabel(phase) : 'Starting';
+        title.innerHTML = (idx >= 0 ? `<span class="stage-count">Stage ${idx + 1} of ${total}</span>` : '')
+                        + escLabel(label);
+
+        const parts = [];
+        const live = liveDetail(state);
+        parts.push(live || PHASE_DETAIL[phase] || 'Working…');
+        if (phase === 'training' && steps) {
+            parts.push(`step ${step} / ${steps}`);
+            if (state.total_epochs != null)
+                parts.push(`epoch ${(state.current_epoch || 0).toFixed(2)} / ${state.total_epochs}`);
+            if (state.loss != null) parts.push(`loss ${state.loss.toFixed(4)}`);
+        }
+        detail.textContent = parts.join('  ·  ');
+
+        // Percent is step progress during training, otherwise stage progress —
+        // the two other long phases have no step counter to report.
+        pct.textContent = (phase === 'training' && steps)
+            ? Math.min(99, Math.round((step / steps) * 100)) + '%'
+            : (idx >= 0 ? Math.round((idx / Math.max(1, total - 1)) * 100) + '%' : '');
+    }
+
+    function escLabel(s) {
+        return String(s == null ? '' : s)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     }
 
     function showResultCard(state) {
@@ -1056,6 +1391,23 @@
             state.total_steps  != null ? `${step} / ${total}` : '—';
         document.getElementById('statLoss').textContent =
             state.loss != null ? state.loss.toFixed(4) : '—';
+
+        // Validation loss is the generalisation number — worth its own readout,
+        // flagged when it has drifted above its best.
+        const vEl = document.getElementById('statValLoss');
+        const vBox = document.getElementById('pstatValLoss');
+        if (state.val_loss != null) {
+            vBox.style.display = '';
+            const best = state.best_val_loss;
+            vEl.textContent = state.val_loss.toFixed(4)
+                + (best != null && best < state.val_loss ? ` (best ${best.toFixed(4)})` : '');
+            vEl.style.color = state.overfitting ? '#fbbf24' : '';
+            vEl.title = state.overfitting
+                ? 'Above its best — the model is starting to overfit'
+                : 'Loss on data the model never trained on';
+        } else {
+            vBox.style.display = 'none';
+        }
     }
 
     function schedulePoll() {

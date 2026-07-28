@@ -21,12 +21,21 @@ from transformers import (
 )
 
 
+# Default validation set size. Big enough that the loss curve is stable enough
+# to early-stop on, small enough that evaluating it ~20 times costs minutes, not
+# hours. Raise it for noisy/multi-domain data; the cost is linear in this number.
+DEFAULT_VALIDATION_ROWS = 500
+
+
 @dataclass
 class FinetuneConfig:
     base_model: str
     train_data: str
     best_config: dict
     epochs: int
+    # Alternative budget: when > 0 the run trains for exactly this many
+    # optimizer steps and `epochs` is ignored (mirrors the search's --max-steps).
+    max_steps: int = 0
     output_dir: str = "finetuned"
     hf_token: str = ""
     eval_data: str = ""
@@ -38,27 +47,73 @@ class FinetuneConfig:
     hf_upload: bool = True  # upload merged model (and GGUF) to HuggingFace
     engine: str = "peft"    # 'peft' (vanilla PEFT) or 'unsloth' — must match the search engine
     gradient_checkpointing: bool = False  # same speed/VRAM tradeoff flag as the search
+    # HF dataset subsets (ignored for local files) — same meaning as the search's
+    train_subset: str = ""
+    eval_subset: str = ""
+    # How many rows to hold out as the validation set: the rows validation loss,
+    # overfitting detection and early stopping are measured on.
+    #
+    # An absolute count, not a share of the dataset, because that is what the
+    # cost and the benefit both track. Validation cost scales with rows —
+    # 12,000 rows evaluated twenty times is hours of forward passes — while the
+    # precision of the estimate improves with the square root of them, so it
+    # flattens out fast. A percentage of a large dataset buys almost nothing for
+    # a great deal of time, and rows held out are rows not trained on.
+    #
+    # Every held-out row is used. Nothing is reserved and then ignored.
+    validation_rows: int = DEFAULT_VALIDATION_ROWS
+    # Stop when validation loss stops improving, and keep the best checkpoint
+    # rather than the last one. patience = number of evaluations to wait.
+    early_stop: bool = True
+    early_stop_patience: int = 3
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
-def _load_eval_prompts(eval_data: str, train_data: str, n: int) -> list:
-    """Load eval prompts; falls back to last N rows of training data."""
-    from .data.loader import load_training_data
+def _prepare_split(config: "FinetuneConfig") -> tuple:
+    """Load the dataset and settle the train/validation split for this fine-tune.
 
-    if eval_data:
-        from .eval import load_eval_samples
-        return load_eval_samples(eval_data, n)
+    Returns (train_rows, val_rows, eval_pairs, note):
+      * train_rows  — what the model trains on
+      * val_rows    — the validation set, scored each eval step for val loss
+      * eval_pairs  — a handful of held-out prompts for the before/after display
 
-    all_data = list(load_training_data(train_data))
-    start = max(0, len(all_data) - n)
-    result = []
-    for entry in all_data[start:]:
-        instruction = entry.get("instruction", "")
-        inp = entry.get("input", "")
-        full_input = f"{instruction}\n{inp}".strip() if inp else instruction
-        result.append((full_input, entry.get("output", "")))
-    return result
+    Nothing in val_rows or eval_pairs is trained on. With a separate eval_data
+    file the whole of it is validation and the training data is left intact.
+    """
+    from .data.loader import (
+        load_training_data, split_holdout, to_prompt_pairs, pick_spread,
+    )
+
+    all_rows = list(load_training_data(config.train_data, subset=config.train_subset))
+    total = len(all_rows)
+    if total == 0:
+        raise ValueError(f"Training dataset is empty: {config.train_data}")
+
+    # A separate eval file is already disjoint from training, so all of it is the
+    # validation set — the user chose its size by choosing the file.
+    if config.eval_data:
+        val_rows = list(load_training_data(config.eval_data, subset=config.eval_subset))
+        pairs = to_prompt_pairs(pick_spread(val_rows, config.eval_samples))
+        note = (f"{total:,} training entries; {len(val_rows):,} validation entries "
+                f"from {config.eval_data}")
+        return all_rows, val_rows, pairs, note
+
+    # Hold out exactly the validation set: every row taken out of training is a
+    # row validation loss is measured on. The before/after samples are drawn from
+    # inside it, so they cost nothing extra.
+    wanted = max(int(config.validation_rows or 0), int(config.eval_samples or 1))
+    train_rows, holdout = split_holdout(all_rows, wanted)
+    judged = pick_spread(holdout, config.eval_samples)
+    ratio = len(holdout) / total * 100 if total else 0
+
+    note = (f"{total:,} entries -> {len(train_rows):,} for training, "
+            f"{len(holdout):,} held out ({ratio:.1f}%) and all used for validation "
+            f"loss, {len(judged)} of them also shown as before/after samples")
+    if len(holdout) < wanted:
+        note += (f" [asked for {wanted:,} validation rows; the dataset only allows "
+                 f"{len(holdout):,} without starving training]")
+    return train_rows, holdout, to_prompt_pairs(judged), note
 
 
 def _run_inference(model, tokenizer, prompts: list, max_new_tokens: int = 256) -> list:
@@ -336,7 +391,13 @@ def _upload_to_hf(
 
 # ── Model card (README.md) ──────────────────────────────────────────────────────
 
-def _write_model_card(output_dir: Path, config: "FinetuneConfig", is_gguf: bool = False) -> None:
+# Every generated model card links back here so a published model can be traced
+# to the tool that produced it.
+AUTO_SFT_URL = "https://github.com/theprint/auto-sft"
+
+
+def _write_model_card(output_dir: Path, config: "FinetuneConfig", is_gguf: bool = False,
+                       gguf_paths: dict = None) -> None:
     """Write a HuggingFace model card README.md into output_dir before upload."""
     import re
 
@@ -376,12 +437,16 @@ def _write_model_card(output_dir: Path, config: "FinetuneConfig", is_gguf: bool 
 
     # ── Body ───────────────────────────────────────────────────────────────────
     gguf_note = " (GGUF)" if is_gguf else ""
+    # Report whichever budget actually governed the run.
+    budget_row = (f"| Fine-tuning steps | {config.max_steps} |"
+                  if config.max_steps and config.max_steps > 0
+                  else f"| Fine-tuning epochs | {config.epochs} |")
     body = [
         "",
         f"# {model_title}{gguf_note}",
         "",
         (f"A fine-tuned version of [`{config.base_model}`](https://huggingface.co/{config.base_model}) "
-         f"trained on **{data_label}** data using Auto-SFT "
+         f"trained on **{data_label}** data using [Auto-SFT]({AUTO_SFT_URL}) "
          f"— an automated hyperparameter search and supervised fine-tuning pipeline."),
         "",
         (f"The base model was adapted to follow the style and content of the `{data_label}` dataset. "
@@ -393,7 +458,7 @@ def _write_model_card(output_dir: Path, config: "FinetuneConfig", is_gguf: bool 
         "|---|---|",
         f"| Base model | `{config.base_model}` |",
         f"| Training data | `{train_data}` |",
-        f"| Fine-tuning epochs | {config.epochs} |",
+        budget_row,
         f"| Fine-tuning date | {datetime.now().strftime('%Y-%m-%d')} |",
         f"| Fine-tuning method | LoRA (merged to full 16-bit) |",
         "",
@@ -438,9 +503,12 @@ def _write_model_card(output_dir: Path, config: "FinetuneConfig", is_gguf: bool 
             "| File | Description |",
             "|---|---|",
         ]
-        for quant in (config.gguf_quant_levels or []):
+        # List only files that actually converted (gguf_paths), not the requested
+        # levels — a level whose llama-quantize call failed doesn't get advertised
+        # in the uploaded model card.
+        for quant, path in (gguf_paths or {}).items():
             desc = quant_desc.get(quant, quant)
-            body.append(f"| `{model_title}-GGUF-{quant}.gguf` | {desc} |")
+            body.append(f"| `{Path(path).name}` | {desc} |")
     else:
         body += [
             "",
@@ -457,7 +525,8 @@ def _write_model_card(output_dir: Path, config: "FinetuneConfig", is_gguf: bool 
     body += [
         "",
         "---",
-        "*Generated by Auto-SFT*",
+        f"*Generated by [Auto-SFT]({AUTO_SFT_URL}) — automated LoRA fine-tuning "
+        f"with hyperparameter search.*",
     ]
 
     readme = "\n".join(fm + body) + "\n"
@@ -469,17 +538,31 @@ def _write_model_card(output_dir: Path, config: "FinetuneConfig", is_gguf: bool 
 # ── Progress callback ───────────────────────────────────────────────────────────
 
 class ProgressCallback(TrainerCallback):
-    """Writes live progress + loss history to state.json during training."""
+    """Writes live progress + loss history to state.json during training.
 
-    def __init__(self, state_file: Path, total_steps: int, epochs: int, base_state: dict):
+    `epochs` is None for a step-budgeted run, where the epoch count is not the
+    budget being spent — the UI renders that as "—" rather than a fake total.
+    """
+
+    def __init__(self, state_file: Path, total_steps: int, epochs: Optional[int], base_state: dict):
         self.state_file = state_file
         self.total_steps = max(total_steps, 1)
         self.epochs = epochs
         self.loss: Optional[float] = None
         self.loss_history: list = []
+        # Validation loss: the actual generalisation signal. Training loss alone
+        # can fall forever while the model gets worse on unseen data.
+        self.val_loss: Optional[float] = None
+        self.best_val_loss: Optional[float] = None
+        self.val_loss_history: list = []
+        self.overfitting: bool = False
+        self.last_step = 0
+        self.last_epoch = 0.0
         self._base = base_state  # carries samples/phase data set before training
 
     def _write(self, step: int, epoch: float, phase: str = "training"):
+        self.last_step = step
+        self.last_epoch = epoch
         state = {
             **self._base,
             "status": "running",
@@ -490,6 +573,10 @@ class ProgressCallback(TrainerCallback):
             "total_epochs": self.epochs,
             "loss": self.loss,
             "loss_history": self.loss_history,
+            "val_loss": self.val_loss,
+            "best_val_loss": self.best_val_loss,
+            "val_loss_history": self.val_loss_history,
+            "overfitting": self.overfitting,
             "updated_at": datetime.now().isoformat(),
         }
         self.state_file.write_text(json.dumps(state, indent=2))
@@ -498,6 +585,24 @@ class ProgressCallback(TrainerCallback):
         if logs and "loss" in logs:
             self.loss = logs["loss"]
             self.loss_history.append([state.global_step, round(self.loss, 5)])
+        if logs and "eval_loss" in logs:
+            self.val_loss = logs["eval_loss"]
+            self.val_loss_history.append([state.global_step, round(self.val_loss, 5)])
+            if self.best_val_loss is None or self.val_loss < self.best_val_loss:
+                self.best_val_loss = self.val_loss
+            # Overfitting: validation loss has drifted meaningfully above its own
+            # best. Judged against the best rather than the previous point, so
+            # ordinary noise between evaluations doesn't trip it.
+            self.overfitting = (
+                self.best_val_loss is not None
+                and self.val_loss > self.best_val_loss * 1.02
+            )
+            marker = "  <-- best" if self.val_loss == self.best_val_loss else (
+                "  <-- above best, may be overfitting" if self.overfitting else "")
+            print(f"[finetune] step {state.global_step}: "
+                  f"val_loss {self.val_loss:.4f}"
+                  + (f" (train {self.loss:.4f})" if self.loss is not None else "")
+                  + marker)
         self._write(state.global_step, state.epoch or 0.0)
 
     def on_step_end(self, args, state, control, **kwargs):
@@ -505,7 +610,7 @@ class ProgressCallback(TrainerCallback):
             control.should_training_stop = True
 
     def on_train_end(self, args, state, control, **kwargs):
-        self._write(state.global_step, self.epochs, phase="merging")
+        self._write(state.global_step, state.epoch or self.last_epoch, phase="merging")
 
 
 # ── Main ───────────────────────────────────────────────────────────────────────
@@ -523,6 +628,7 @@ def run_finetune(config: FinetuneConfig) -> str:
     lora_cfg  = config.best_config.get("lora", {})
     train_cfg = config.best_config.get("training", {})
     max_seq_length = train_cfg.get("max_seq_length", 512)
+    use_max_steps = bool(config.max_steps and config.max_steps > 0)
 
     def write_state(patch: dict):
         current = json.loads(state_file.read_text()) if state_file.exists() else {}
@@ -596,8 +702,10 @@ def run_finetune(config: FinetuneConfig) -> str:
     write_state({"phase": "base_inference"})
     if use_unsloth:
         FastLanguageModel.for_inference(model)  # fast generation mode
-    print(f"[finetune] Base inference ({config.eval_samples} samples)...")
-    eval_prompts = _load_eval_prompts(config.eval_data, config.train_data, config.eval_samples)
+    print(f"[finetune] Loading training data: {config.train_data}")
+    train_rows, val_rows, eval_prompts, split_note = _prepare_split(config)
+    print(f"[finetune] {split_note}")
+    print(f"[finetune] Base inference ({len(eval_prompts)} samples)...")
     prompts_only = [p for p, _ in eval_prompts]
     base_responses = _run_inference(model, tokenizer, prompts_only)
 
@@ -640,9 +748,9 @@ def run_finetune(config: FinetuneConfig) -> str:
             task_type="CAUSAL_LM",
         ))
 
-    print(f"[finetune] Loading training data: {config.train_data}")
-    from .data.loader import load_training_data
-    raw = list(load_training_data(config.train_data))
+    # Training rows come from the split settled above — the comparison samples
+    # are already excluded.
+    raw = train_rows
 
     # Bypass unsloth's multimodal Processor wrapper for plain-text encoding
     # (its patched __call__ tries to parse chat-templated text as images)
@@ -674,20 +782,98 @@ def run_finetune(config: FinetuneConfig) -> str:
     dataset = dataset.map(tokenize, remove_columns=dataset.column_names)
     print(f"[finetune] Dataset: {len(dataset)} samples")
 
+    # The validation set goes through exactly the same formatting as training —
+    # a loss computed on differently-shaped text isn't comparable.
+    val_dataset = None
+    if val_rows:
+        val_dataset = Dataset.from_list(val_rows)
+        val_dataset = val_dataset.map(tokenize, remove_columns=val_dataset.column_names)
+        print(f"[finetune] Validation set: {len(val_dataset)} samples "
+              f"(never trained on)")
+
     batch_size      = train_cfg.get("batch_size", 1)
     grad_accum      = train_cfg.get("gradient_accumulation_steps", 4)
     steps_per_epoch = max(1, len(dataset) // (batch_size * grad_accum))
-    total_steps     = steps_per_epoch * config.epochs
+
+    # Budget: a fixed step count when max_steps > 0 (HF then ignores
+    # num_train_epochs entirely), otherwise a whole number of epochs.
+    from .budget import coverage, coverage_note, epoch_coverage_note
+    if use_max_steps:
+        total_steps  = config.max_steps
+        epoch_budget = None            # epochs are an outcome here, not the budget
+        budget_desc  = f"{config.max_steps} step(s)"
+        step_kwargs  = {"max_steps": config.max_steps}
+        cov = coverage(total_steps, batch_size, grad_accum, len(dataset))
+        # Worth flagging here, unlike in the search: this is the real training
+        # run, where a full pass is normally what the user intended.
+        coverage_line = coverage_note(total_steps, batch_size, grad_accum,
+                                      len(dataset), warn_below_one=True)
+    else:
+        total_steps  = steps_per_epoch * config.epochs
+        epoch_budget = config.epochs
+        budget_desc  = f"{config.epochs} epoch(s), ~{total_steps} steps"
+        step_kwargs  = {"num_train_epochs": config.epochs}
+        cov = float(config.epochs)
+        coverage_line = epoch_coverage_note(config.epochs, len(dataset))
+    print(f"[finetune] {coverage_line}")
+
+    # Surface the split and coverage in state.json so the Training page can show
+    # both without recomputing them.
+    write_state({
+        "data_summary":   split_note,
+        "train_entries":  len(dataset),
+        "coverage":       round(cov, 4) if cov is not None else None,
+        "coverage_note":  coverage_line,
+    })
     logging_steps   = max(1, total_steps // 200)   # ~200 chart points max
 
+    # Validation cadence: ~20 points over the run, so the curve has enough shape
+    # to see a turn, without paying for an evaluation every few steps.
+    eval_kwargs: dict = {}
+    callbacks = []
+    if val_dataset is not None and len(val_dataset):
+        eval_steps = max(1, total_steps // 20)
+        eval_kwargs = {
+            "eval_strategy": "steps",
+            "eval_steps": eval_steps,
+            "per_device_eval_batch_size": max(1, batch_size),
+        }
+        if config.early_stop:
+            # Keeping the best checkpoint needs saving on the same cadence as
+            # evaluating. For a LoRA run a checkpoint is just the adapter (a few
+            # MB), and save_total_limit keeps the directory from growing.
+            eval_kwargs.update({
+                "save_strategy": "steps",
+                "save_steps": eval_steps,
+                "save_total_limit": 1,
+                "load_best_model_at_end": True,
+                "metric_for_best_model": "eval_loss",
+                "greater_is_better": False,
+            })
+            from transformers import EarlyStoppingCallback
+            callbacks.append(EarlyStoppingCallback(
+                early_stopping_patience=max(1, int(config.early_stop_patience))))
+            print(f"[finetune] Validation every {eval_steps} steps; stopping early if "
+                  f"val loss doesn't improve for {config.early_stop_patience} "
+                  f"evaluations, then restoring the best checkpoint")
+        else:
+            eval_kwargs["save_strategy"] = "no"
+            print(f"[finetune] Validation every {eval_steps} steps (reporting only — "
+                  f"early stopping is off)")
+    else:
+        eval_kwargs["save_strategy"] = "no"
+        print("[finetune] No validation set — training loss only, no overfitting signal")
+
     base_state = json.loads(state_file.read_text())
-    callback   = ProgressCallback(state_file, total_steps, config.epochs, base_state)
+    callback   = ProgressCallback(state_file, total_steps, epoch_budget, base_state)
+    callbacks.append(callback)
 
     trainer = Trainer(
         model=model,
         args=TrainingArguments(
             output_dir=str(output_path / "checkpoints"),
-            num_train_epochs=config.epochs,
+            **step_kwargs,
+            **eval_kwargs,
             per_device_train_batch_size=batch_size,
             gradient_accumulation_steps=grad_accum,
             learning_rate=train_cfg.get("learning_rate", 2e-4),
@@ -695,23 +881,40 @@ def run_finetune(config: FinetuneConfig) -> str:
             bf16=(dtype == torch.bfloat16),
             fp16=False,
             logging_steps=logging_steps,
-            save_strategy="no",
             report_to="none",
             dataloader_pin_memory=False,
         ),
         train_dataset=dataset,
+        eval_dataset=val_dataset,
         data_collator=DataCollatorForLanguageModeling(enc, mlm=False),
-        callbacks=[callback],
+        callbacks=callbacks,
     )
 
-    print(f"[finetune] Training: {config.epochs} epoch(s), ~{total_steps} steps")
+    print(f"[finetune] Training: {budget_desc}")
     trainer.train()
+
+    # What the validation set actually told us. With load_best_model_at_end the
+    # weights in hand are the best-scoring checkpoint, not the final step's.
+    if callback.val_loss_history:
+        stopped_early = callback.last_step < total_steps
+        print(f"[finetune] Validation loss: final {callback.val_loss:.4f}, "
+              f"best {callback.best_val_loss:.4f}"
+              + (f" — stopped early at step {callback.last_step}/{total_steps}"
+                 if stopped_early else "")
+              + (" — best checkpoint restored" if config.early_stop else ""))
+        if callback.overfitting and not config.early_stop:
+            print("[finetune] NOTE: validation loss ended above its best — the model "
+                  "was overfitting. Enable early stopping to keep the best checkpoint.")
 
     # ── Phase 4: Tuned inference (PEFT model, before merge) ────────────────────
     # Run inference now while the trained model is still on GPU.
     # PEFT inference is mathematically identical to merged-model inference.
     write_state({"phase": "tuned_inference",
-                 "loss_history": callback.loss_history, "loss": callback.loss})
+                 "loss_history": callback.loss_history, "loss": callback.loss,
+                 "val_loss": callback.val_loss,
+                 "best_val_loss": callback.best_val_loss,
+                 "val_loss_history": callback.val_loss_history,
+                 "overfitting": callback.overfitting})
     print(f"[finetune] Tuned inference ({config.eval_samples} samples)...")
     if use_unsloth:
         try:
@@ -745,10 +948,9 @@ def run_finetune(config: FinetuneConfig) -> str:
     merge_device_map = {"": 0}
     base_for_merge = AutoModelForCausalLM.from_pretrained(
         config.base_model,
-        torch_dtype=dtype,
+        dtype=dtype,
         device_map=merge_device_map,
         trust_remote_code=True,
-        low_cpu_mem_usage=True,
     )
     peft_for_merge = PeftModel.from_pretrained(base_for_merge, str(adapter_path))
     print(f"[finetune] Merging LoRA weights into base model...")
@@ -783,7 +985,7 @@ def run_finetune(config: FinetuneConfig) -> str:
 
         if do_gguf and gguf_paths:
             repo_gguf = f"{config.hf_username}/{config.hf_model_name}-GGUF"
-            _write_model_card(output_path / "gguf", config, is_gguf=True)
+            _write_model_card(output_path / "gguf", config, is_gguf=True, gguf_paths=gguf_paths)
             ok_gguf = _upload_to_hf(output_path / "gguf", config.hf_token, repo_gguf, write_state_fn=write_state)
             hf_upload_status["gguf"] = {"repo": repo_gguf, "ok": ok_gguf}
 
@@ -795,12 +997,17 @@ def run_finetune(config: FinetuneConfig) -> str:
         "merged_path":      str(merged_path.resolve()),
         "gguf_paths":       gguf_paths,
         "hf_upload_status": hf_upload_status,
-        "current_step":     total_steps,
+        "current_step":     callback.last_step or total_steps,
         "total_steps":      total_steps,
-        "current_epoch":    config.epochs,
-        "total_epochs":     config.epochs,
+        "current_epoch":    round(callback.last_epoch, 3) if use_max_steps else config.epochs,
+        "total_epochs":     None if use_max_steps else config.epochs,
         "loss":             callback.loss,
         "loss_history":     callback.loss_history,
+        "val_loss":         callback.val_loss,
+        "best_val_loss":    callback.best_val_loss,
+        "val_loss_history": callback.val_loss_history,
+        "overfitting":      callback.overfitting,
+        "early_stopped":    bool(callback.val_loss_history) and callback.last_step < total_steps,
         "samples":          samples_complete,
         "completed_at":     datetime.now().isoformat(),
     })
@@ -810,18 +1017,38 @@ def run_finetune(config: FinetuneConfig) -> str:
 
 def main():
     import argparse
+    from .loop import _force_utf8_output
+
+    # Sample outputs from the model are printed and captured into finetune.log;
+    # on native Windows the default cp1252 stdout raises UnicodeEncodeError on
+    # anything outside that codepage. Same guard as loop.py.
+    _force_utf8_output()
 
     parser = argparse.ArgumentParser(description="Auto-SFT Full Fine-tuning")
     parser.add_argument("--model",             required=True)
     parser.add_argument("--train-data",        required=True)
     parser.add_argument("--best-config",       required=True, help="Path to best_config.json")
-    parser.add_argument("--epochs",            type=int, required=True)
+    parser.add_argument("--epochs",            type=int, required=True,
+                        help="Number of epochs to train (ignored when --max-steps > 0)")
+    parser.add_argument("--max-steps",         type=int, default=0,
+                        help="Train for exactly N optimizer steps instead of whole epochs (0 = use --epochs)")
     parser.add_argument("--output-dir",        default="finetuned")
     parser.add_argument("--hf-token",          default="")
     parser.add_argument("--hf-username",       default="")
     parser.add_argument("--hf-model-name",     default="")
-    parser.add_argument("--eval-data",         default="",  help="Eval data path (blank = tail of train data)")
+    parser.add_argument("--eval-data",         default="",  help="Eval data path (blank = hold out part of the training data)")
     parser.add_argument("--eval-samples",      type=int, default=5)
+    parser.add_argument("--train-subset",      default="", help="HF dataset subset/config for --train-data")
+    parser.add_argument("--eval-subset",       default="", help="HF dataset subset/config for --eval-data")
+    parser.add_argument("--validation-rows", type=int, default=DEFAULT_VALIDATION_ROWS,
+                        help="Rows held out as the validation set when --eval-data is blank. "
+                             "Every one is used for validation loss / overfitting detection; "
+                             "none are held out unused. Cost scales with this number.")
+    parser.add_argument("--no-early-stop", action="store_true",
+                        help="Report validation loss but never stop early or restore the "
+                             "best checkpoint (default: stop when val loss stalls)")
+    parser.add_argument("--early-stop-patience", type=int, default=3,
+                        help="Evaluations to wait for a validation-loss improvement before stopping")
     parser.add_argument("--gguf-export",       action="store_true")
     parser.add_argument("--gguf-quant-levels", default="", help="Comma-separated e.g. Q4_K_M,Q8_0")
     parser.add_argument("--no-hf-upload",      action="store_true", default=False, help="Skip HuggingFace upload even if credentials are set")
@@ -843,6 +1070,7 @@ def main():
         train_data=args.train_data,
         best_config=best_config,
         epochs=args.epochs,
+        max_steps=args.max_steps,
         output_dir=args.output_dir,
         hf_token=(args.hf_token or os.environ.get("HF_TOKEN", "")
                   or os.environ.get("HUGGING_FACE_HUB_TOKEN", "")),
@@ -850,6 +1078,11 @@ def main():
         hf_model_name=args.hf_model_name,
         eval_data=args.eval_data,
         eval_samples=args.eval_samples,
+        train_subset=args.train_subset,
+        eval_subset=args.eval_subset,
+        validation_rows=args.validation_rows,
+        early_stop=not args.no_early_stop,
+        early_stop_patience=args.early_stop_patience,
         gguf_export=args.gguf_export,
         gguf_quant_levels=quant_levels,
         hf_upload=not args.no_hf_upload,
