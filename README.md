@@ -169,7 +169,7 @@ fallback to a different provider.
 | `--eval-mode` | lm-judge | `lm-judge` (LLM scoring) or `lm-eval` (standardized benchmarks, experimental, **CLI-only** — not yet exposed in the web UI) |
 | `--eval-criteria` | conversational | Criteria template name, or a custom prompt string |
 | `--custom-criterion` | (none) | Path to a file with a custom scoring criterion (skips adaptive rubric generation) |
-| `--eval-model` | gpt-5.5 | Model used for judge scoring |
+| `--eval-model` | gpt-4o-mini | Model used for judge scoring (the web UI defaults to `anthropic/claude-3-haiku` instead) |
 | `--eval-api-base` | $AUTO_SFT_EVAL_API_BASE, then $OPENAI_BASE_URL | Judge API endpoint |
 | `--eval-api-key` | $AUTO_SFT_EVAL_API_KEY, then $OPENAI_API_KEY | Judge API key |
 | `--eval-samples` | 5 | Samples evaluated per run |
@@ -203,7 +203,9 @@ Runs one full-length training pass using a winning config from the search, then 
 | `--eval-data` | (blank) | Eval samples for before/after comparison; blank = held out of the training data |
 | `--eval-samples` | 5 | Number of before/after samples to generate |
 | `--train-subset` / `--eval-subset` | (blank) | HF subset/config for each dataset |
-| `--eval-split-percent` | 0 | Holdout share for the comparison samples; 0 = exactly `--eval-samples` rows |
+| `--validation-rows` | 500 | Rows held out for validation loss (also where before/after samples are drawn from); ignored when `--eval-data` points at a separate file |
+| `--no-early-stop` | off | Disable early stopping on validation loss (early stopping is on by default) |
+| `--early-stop-patience` | 3 | Evals without validation-loss improvement before stopping early |
 | `--gguf-export` | off | Export merged model to GGUF |
 | `--gguf-quant-levels` | (none) | Comma-separated quant levels, e.g. `Q4_K_M,Q8_0` |
 | `--hf-token` | $HF_TOKEN | Hugging Face token (upload is **opt-in**, off unless username + model name are set) |
@@ -391,7 +393,8 @@ auto_sft/
 └── templates/
     ├── dashboard.html   # Search monitoring UI
     ├── finetune.html    # Full fine-tune UI
-    └── settings.html    # Settings UI
+    ├── settings.html    # Settings UI
+    └── _coverage.html   # Shared coverage-estimate JS, included by settings/finetune
 ```
 
 ## Tests
