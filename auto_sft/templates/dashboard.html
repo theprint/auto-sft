@@ -252,8 +252,60 @@
             color: #f97316;
         }
 
+        /* Score + spread chart */
+        .score-chart {
+            background: #242424;
+            border: 1px solid #2e2e2e;
+            border-radius: 10px;
+            padding: 14px 16px 8px;
+            margin: 18px 0 0;
+        }
+        .score-chart-head {
+            display: flex;
+            align-items: baseline;
+            gap: 10px;
+            margin-bottom: 6px;
+        }
+        .score-chart-title {
+            font-size: 11px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: #666;
+        }
+        .score-chart-legend { font-size: 11px; color: #555; margin-left: auto; }
+        .score-chart-legend .lg-dot   { color: #f97316; }
+        .score-chart-legend .lg-bar   { color: #7c7c7c; }
+        .score-chart svg { width: 100%; height: auto; display: block; }
+        .score-chart svg .pt { cursor: pointer; }
+        .score-chart-empty { font-size: 12px; color: #555; padding: 12px 0 16px; text-align: center; }
+
         /* Runs list */
         .runs-list { margin: 4px 0 20px; }
+        .runs-block { margin-top: 28px; }
+        .runs-summary {
+            font-size: 11px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: #666;
+            cursor: pointer;
+            user-select: none;
+            list-style: none;
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            margin-bottom: 12px;
+        }
+        .runs-summary:hover { color: #999; }
+        .runs-summary::-webkit-details-marker { display: none; }
+        .runs-summary::before {
+            content: '▶';
+            font-size: 9px;
+            transition: transform 0.15s;
+        }
+        details[open] > .runs-summary::before { transform: rotate(90deg); }
+        .runs-summary .runs-count { color: #555; letter-spacing: 0.5px; }
         .run-item {
             background: #242424;
             border: 1px solid #2e2e2e;
@@ -304,6 +356,57 @@
             margin-top: 24px;
             overflow: hidden;
         }
+        /* Quick-jump toolbar — a shortcut to a run's samples without scrolling
+           down to (and hunting through) the All Runs list. */
+        .quick-jump {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 10px 14px;
+            background: #1e1e1e;
+            border-bottom: 1px solid #2e2e2e;
+        }
+        .quick-jump label {
+            font-size: 11px;
+            color: #666;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            white-space: nowrap;
+        }
+        .quick-jump select {
+            flex: 1;
+            background: #242424;
+            border: 1px solid #3a3a3a;
+            color: #ddd;
+            font-size: 13px;
+            padding: 6px 8px;
+            border-radius: 5px;
+        }
+        .quick-jump select:focus { outline: none; border-color: #f97316; }
+        body.light .quick-jump { background: #edfaf4; border-bottom-color: #c0e0d0; }
+        body.light .quick-jump label { color: #609878; }
+        body.light .quick-jump select { background: #f5fdf9; border-color: #a8d8c0; color: #0d2018; }
+
+        /* Back-to-top link, shown once there's a sample viewer to scroll past */
+        .back-to-top {
+            display: flex;
+            justify-content: center;
+            margin: 18px 0 4px;
+        }
+        .back-to-top button {
+            background: none;
+            border: 1px solid #3a3a3a;
+            color: #888;
+            font-size: 12px;
+            padding: 6px 14px;
+            border-radius: 20px;
+            cursor: pointer;
+            transition: all 0.15s;
+        }
+        .back-to-top button:hover { border-color: #f97316; color: #f97316; }
+        body.light .back-to-top button { border-color: #b8d8c8; color: #609878; }
+        body.light .back-to-top button:hover { border-color: #0d9488; color: #0d9488; }
+
         .sample-tabs {
             display: flex;
             background: #1e1e1e;
@@ -513,6 +616,15 @@
         body.light .analysis-card p { color: #1e40af; }
         body.light .pill { background: #f0faf6; border-color: #c0e0d0; color: #284838; }
         body.light .pill.accent { background: #ccfbf1; border-color: #5eead4; color: #0d9488; }
+        body.light .score-chart { background: #f5fdf9; border-color: #b8d8c8; }
+        body.light .score-chart-title { color: #407058; }
+        body.light .score-chart-legend { color: #609878; }
+        body.light .score-chart-legend .lg-dot { color: #0d9488; }
+        body.light .score-chart-legend .lg-bar { color: #609878; }
+        body.light .score-chart-empty { color: #609878; }
+        body.light .runs-summary { color: #407058; }
+        body.light .runs-summary:hover { color: #0d2018; }
+        body.light .runs-summary .runs-count { color: #609878; }
         body.light .run-item { background: #f5fdf9; border-color: #c0e0d0; border-left-color: #a0c8b4; }
         body.light .run-item:hover { background: #e8f8f0; border-color: #a0c8b4; }
         body.light .run-item.best { background: #ccfbf1; border-color: #5eead4; border-left-color: #0d9488; }
@@ -583,13 +695,26 @@
         <!-- Training control bar (visible when training is running) -->
         <div class="training-bar" id="trainingBar" style="display:none">
             <div class="tbar-dot" id="tbarDot"></div>
-            <span class="tbar-text" id="tbarText">Training in progress</span>
-            <button class="btn-stop-sm" id="tbarStopBtn" onclick="dashStopTraining()">&#9632; Stop Training</button>
+            <span class="tbar-text" id="tbarText">Parameter search running</span>
+            <button class="btn-stop-sm" id="tbarStopBtn" onclick="dashStopTraining()">&#9632; Stop Search</button>
         </div>
 
         <h1>Parameter Search</h1>
 
         <div class="session-context" id="sessionContext"></div>
+
+        <!-- Per-run score with the min–max spread of that run's sample scores -->
+        <div class="score-chart" id="scoreChart" style="display:none">
+            <div class="score-chart-head">
+                <span class="score-chart-title">Run Scores</span>
+                <span class="score-chart-legend">
+                    <span class="lg-dot">●</span> run score
+                    &nbsp;·&nbsp;
+                    <span class="lg-bar">┃</span> sample spread (min–max)
+                </span>
+            </div>
+            <div id="scoreChartBody"></div>
+        </div>
 
         <div class="progress-container">
             <div class="progress-bar">
@@ -636,10 +761,14 @@
             <div class="criterion-text" id="criterionText"></div>
         </details>
 
-        <h2>All Runs</h2>
-        <div class="runs-list" id="runsList">
-            <div class="loading">Loading...</div>
-        </div>
+        <!-- Collapsible so a long run list can be folded away; the Best Run card
+             above stays visible either way. -->
+        <details class="runs-block" id="runsBlock" open ontoggle="rememberRunsOpen()">
+            <summary class="runs-summary">All Runs<span class="runs-count" id="runsCount"></span></summary>
+            <div class="runs-list" id="runsList">
+                <div class="loading">Loading...</div>
+            </div>
+        </details>
 
         <!-- Training analysis card (Feature 6) -->
         <div id="analysisCard" style="display:none;">
@@ -655,6 +784,12 @@
         </details>
 
         <div class="sample-viewer" id="sampleViewer" style="display: none;">
+            <div class="quick-jump">
+                <label for="quickRunSelect">Jump to</label>
+                <select id="quickRunSelect" onchange="quickJumpRun(this.value)">
+                    <option value="">Choose a run…</option>
+                </select>
+            </div>
             <div class="sample-tabs" id="sampleTabs"></div>
             <div class="sample-content" id="sampleContent">
                 <div class="sample-nav">
@@ -683,6 +818,10 @@
                 </div>
             </div>
         </div>
+
+        <div class="back-to-top" id="backToTop" style="display:none">
+            <button type="button" onclick="window.scrollTo({top:0,behavior:'smooth'})">&#8593; Back to top</button>
+        </div>
     </div>
 
     <div class="refresh-indicator" id="refreshIndicator">Updating...</div>
@@ -694,6 +833,22 @@
         let autoRefresh = true;
         let activeSettings = {}; // cached from /api/settings on init
         let prevTrainingStatus = null; // for auto-redirect detection
+        let lastRuns = [];       // last rendered runs — reused when the theme changes
+        let lastBestRunId = null;
+
+        // ── All Runs collapse state ───────────────────────────────────
+        const RUNS_OPEN_KEY = 'auto-sft-allruns-open';
+
+        function rememberRunsOpen() {
+            localStorage.setItem(RUNS_OPEN_KEY,
+                document.getElementById('runsBlock').open ? '1' : '0');
+        }
+
+        function restoreRunsOpen() {
+            // Default open — collapsing is opt-in and remembered per browser.
+            if (localStorage.getItem(RUNS_OPEN_KEY) === '0')
+                document.getElementById('runsBlock').open = false;
+        }
 
         // ── Helpers ───────────────────────────────────────────────────
 
@@ -753,6 +908,138 @@
                 .join('');
         }
 
+        // ── Score + spread chart ──────────────────────────────────────
+
+        // Only judge scores of 1-10 are real; a 0.0 means the judge call failed
+        // or its reply was unparseable. The run average already excludes those,
+        // so the spread must too — otherwise one timeout looks like a 10-point
+        // spread on an otherwise consistent run.
+        function sampleScores(run) {
+            const fromSamples = (run.samples || [])
+                .map(s => s.score)
+                .filter(s => typeof s === 'number' && s >= 1);
+            if (fromSamples.length) return fromSamples;
+            return (run.score_details || [])
+                .map(d => Array.isArray(d) ? d[0] : null)
+                .filter(s => typeof s === 'number' && s >= 1);
+        }
+
+        function chartPalette() {
+            return document.body.classList.contains('light')
+                ? { grid: '#c0e0d0', axis: '#609878', bar: '#7fb79c', dot: '#407058',
+                    best: '#0d9488', line: '#a8d8c0', fail: '#dc2626' }
+                : { grid: '#2f2f2f', axis: '#666', bar: '#5c5c5c', dot: '#9a9a9a',
+                    best: '#f97316', line: '#3d3d3d', fail: '#ef4444' };
+        }
+
+        // `bestRunId` is the session's *current* leader. Runs carry is_best from
+        // whenever they ran, so several rows can claim it — highlighting them all
+        // would show a handful of "best" runs at different heights.
+        function renderScoreChart(runs, bestRunId) {
+            const card = document.getElementById('scoreChart');
+            const body = document.getElementById('scoreChartBody');
+            if (!runs || runs.length === 0) { card.style.display = 'none'; return; }
+            card.style.display = 'block';
+            if (bestRunId === undefined) bestRunId = lastBestRunId;
+            lastBestRunId = bestRunId;
+
+            const c = chartPalette();
+            const W = 900, H = 190;
+            const PL = 34, PR = 12, PT = 12, PB = 26;
+            const pw = W - PL - PR, ph = H - PT - PB;
+
+            const sorted = [...runs].sort((a, b) => a.run_id - b.run_id);
+            const n = sorted.length;
+            // One slot per run, points centred in their slot so a single run
+            // still lands in the middle instead of on the axis.
+            const slot = pw / n;
+            const x = i => PL + slot * (i + 0.5);
+            const y = v => PT + (1 - Math.max(0, Math.min(10, v)) / 10) * ph;
+
+            const grid = [0, 2, 4, 6, 8, 10].map(v => `
+                <line x1="${PL}" y1="${y(v).toFixed(1)}" x2="${W - PR}" y2="${y(v).toFixed(1)}"
+                      stroke="${c.grid}" stroke-width="1"/>
+                <text x="${PL - 6}" y="${(y(v) + 3.5).toFixed(1)}" text-anchor="end"
+                      fill="${c.axis}" font-size="9">${v}</text>`).join('');
+
+            // Trend line through the scored runs only — a failed run is a gap,
+            // not a dive to zero.
+            const scored = sorted
+                .map((r, i) => ({ i, score: r.score }))
+                .filter(p => typeof p.score === 'number' && p.score > 0);
+            const trend = scored.length > 1
+                ? `<polyline points="${scored.map(p => `${x(p.i).toFixed(1)},${y(p.score).toFixed(1)}`).join(' ')}"
+                            fill="none" stroke="${c.line}" stroke-width="1.5"
+                            stroke-linejoin="round"/>`
+                : '';
+
+            const marks = sorted.map((run, i) => {
+                const px = x(i);
+                const scores = sampleScores(run);
+                const failed = !(typeof run.score === 'number' && run.score > 0);
+                // Spread needs at least two scored samples to mean anything.
+                const lo = scores.length >= 2 ? Math.min(...scores) : null;
+                const hi = scores.length >= 2 ? Math.max(...scores) : null;
+                const spread = (lo != null) ? hi - lo : null;
+
+                const tip = failed
+                    ? `Run ${run.run_id}: failed${run.error ? ' — ' + run.error.slice(0, 80) : ''}`
+                    : `Run ${run.run_id}: ${run.score.toFixed(2)}/10`
+                      + (spread != null
+                            ? ` · samples ${lo.toFixed(1)}–${hi.toFixed(1)} (spread ${spread.toFixed(1)})`
+                            : ` · ${scores.length === 1 ? 'single sample' : 'no sample scores'}`);
+
+                if (failed) {
+                    return `<g class="pt" onclick="selectRun(${run.run_id})"><title>${escHtml(tip)}</title>
+                        <line x1="${(px-3.5).toFixed(1)}" y1="${(y(0)-3.5).toFixed(1)}"
+                              x2="${(px+3.5).toFixed(1)}" y2="${(y(0)+3.5).toFixed(1)}"
+                              stroke="${c.fail}" stroke-width="1.6"/>
+                        <line x1="${(px-3.5).toFixed(1)}" y1="${(y(0)+3.5).toFixed(1)}"
+                              x2="${(px+3.5).toFixed(1)}" y2="${(y(0)-3.5).toFixed(1)}"
+                              stroke="${c.fail}" stroke-width="1.6"/>
+                        <rect x="${(px-6).toFixed(1)}" y="${PT}" width="12" height="${ph}" fill="transparent"/>
+                    </g>`;
+                }
+
+                const cap = Math.min(4, Math.max(2, slot * 0.18));
+                const bar = (spread != null && spread > 0) ? `
+                    <line x1="${px.toFixed(1)}" y1="${y(hi).toFixed(1)}"
+                          x2="${px.toFixed(1)}" y2="${y(lo).toFixed(1)}"
+                          stroke="${c.bar}" stroke-width="1.6"/>
+                    <line x1="${(px-cap).toFixed(1)}" y1="${y(hi).toFixed(1)}"
+                          x2="${(px+cap).toFixed(1)}" y2="${y(hi).toFixed(1)}"
+                          stroke="${c.bar}" stroke-width="1.6"/>
+                    <line x1="${(px-cap).toFixed(1)}" y1="${y(lo).toFixed(1)}"
+                          x2="${(px+cap).toFixed(1)}" y2="${y(lo).toFixed(1)}"
+                          stroke="${c.bar}" stroke-width="1.6"/>` : '';
+
+                const isLeader = bestRunId != null && run.run_id === bestRunId;
+                const colour = isLeader ? c.best : c.dot;
+                const r = isLeader ? 4.5 : 3.2;
+                return `<g class="pt" onclick="selectRun(${run.run_id})"><title>${escHtml(tip)}</title>
+                    ${bar}
+                    <circle cx="${px.toFixed(1)}" cy="${y(run.score).toFixed(1)}" r="${r}"
+                            fill="${colour}" stroke="${colour}"/>
+                    <rect x="${(px-6).toFixed(1)}" y="${PT}" width="12" height="${ph}" fill="transparent"/>
+                </g>`;
+            }).join('');
+
+            // Thin out x labels so they never collide
+            const every = Math.max(1, Math.ceil(n / 24));
+            const xLabels = sorted.map((run, i) =>
+                (i % every === 0 || i === n - 1)
+                    ? `<text x="${x(i).toFixed(1)}" y="${H - 8}" text-anchor="middle"
+                             fill="${c.axis}" font-size="9">${run.run_id}</text>`
+                    : ''
+            ).join('');
+
+            body.innerHTML = `
+                <svg viewBox="0 0 ${W} ${H}" role="img"
+                     aria-label="Score per run with sample score spread">
+                    ${grid}${trend}${marks}${xLabels}
+                </svg>`;
+        }
+
         function showRefresh() {
             const indicator = document.getElementById('refreshIndicator');
             indicator.classList.add('active');
@@ -767,7 +1054,7 @@
                 const data = await res.json();
 
                 if (data.sessions.length === 0) {
-                    document.getElementById('runsList').innerHTML = '<div class="loading">No sessions yet. Start training from the Configuration page.</div>';
+                    document.getElementById('runsList').innerHTML = '<div class="loading">No sessions yet. Start a search from the Configuration page.</div>';
                     updateSessionContext(null);
                     return;
                 }
@@ -861,6 +1148,7 @@
                 document.getElementById('exportButtons').style.display =
                     runs.length > 0 ? 'inline' : 'none';
 
+                renderScoreChart(runs, bestRun ? bestRun.run_id : null);
                 renderRunsList(runs);
 
                 // Auto-select best/first run on first load
@@ -965,6 +1253,9 @@
 
         function renderRunsList(runs) {
             const container = document.getElementById('runsList');
+            lastRuns = runs;
+            document.getElementById('runsCount').textContent =
+                runs.length ? `  ·  ${runs.length}` : '';
             if (runs.length === 0) {
                 container.innerHTML = '<div class="loading">No runs yet</div>';
                 return;
@@ -995,6 +1286,58 @@
                     ${errorLine}
                 </div>`;
             }).join('');
+
+            populateQuickJump(runs);
+        }
+
+        // ── Quick-jump dropdown ─────────────────────────────────────────
+        // Best and latest first (the two runs actually worth checking most of
+        // the time), then every other run underneath — a shortcut to a run's
+        // samples without scrolling down to hunt through the All Runs list.
+        function populateQuickJump(runs) {
+            const sel = document.getElementById('quickRunSelect');
+            if (!sel) return;
+            const prevValue = sel.value;
+
+            if (!runs || runs.length === 0) {
+                sel.innerHTML = '<option value="">No runs yet</option>';
+                return;
+            }
+
+            const fmtScore = r => r && r.score != null ? r.score.toFixed(2) : '-';
+            const bestId = lastBestRunId;
+            const latestId = runs.reduce((max, r) => Math.max(max, r.run_id), -Infinity);
+            const bestRun = runs.find(r => r.run_id === bestId);
+            const latestRun = runs.find(r => r.run_id === latestId);
+
+            const opts = ['<option value="">Choose a run…</option>'];
+            if (bestRun) {
+                opts.push(`<option value="${bestRun.run_id}">★ Best — Run ${bestRun.run_id} (${fmtScore(bestRun)}/10)</option>`);
+            }
+            if (latestRun && latestRun.run_id !== bestId) {
+                opts.push(`<option value="${latestRun.run_id}">Latest — Run ${latestRun.run_id} (${fmtScore(latestRun)}/10)</option>`);
+            }
+
+            const rest = [...runs]
+                .filter(r => r.run_id !== bestId && r.run_id !== latestId)
+                .sort((a, b) => b.run_id - a.run_id);
+            if (rest.length) {
+                opts.push('<optgroup label="All Runs">');
+                opts.push(...rest.map(r =>
+                    `<option value="${r.run_id}">Run ${r.run_id} (${fmtScore(r)}/10)${r.error ? ' — failed' : ''}</option>`));
+                opts.push('</optgroup>');
+            }
+
+            sel.innerHTML = opts.join('');
+            // Keep the dropdown in sync with whatever is currently selected,
+            // whether that came from here or from clicking a run-item directly.
+            if (currentRun != null) sel.value = String(currentRun);
+            else if (prevValue) sel.value = prevValue;
+        }
+
+        function quickJumpRun(value) {
+            if (!value) return;
+            selectRun(parseInt(value, 10));
         }
 
         function escHtml(str) {
@@ -1010,17 +1353,21 @@
             document.querySelectorAll('.run-item').forEach(el => {
                 el.classList.toggle('selected', el.onclick && el.onclick.toString().includes(`selectRun(${runId})`));
             });
+            const quickSel = document.getElementById('quickRunSelect');
+            if (quickSel) quickSel.value = String(runId);
 
             try {
                 const res = await fetch(`/api/sessions/${currentSession}/runs/${runId}`);
                 const run = await res.json();
 
-                if (run.samples && run.samples.length > 0) {
+                const hasSamples = run.samples && run.samples.length > 0;
+                if (hasSamples) {
                     if (!wasSameRun) currentSampleIndex = 0;
                     renderSampleViewer(run);
                 } else {
                     document.getElementById('sampleViewer').style.display = 'none';
                 }
+                document.getElementById('backToTop').style.display = hasSamples ? 'flex' : 'none';
             } catch (e) {
                 console.error('Failed to load run:', e);
             }
@@ -1128,7 +1475,7 @@
             if (status === 'running' || status === 'starting') {
                 bar.style.display  = '';
                 dot.className      = 'tbar-dot';
-                text.textContent   = status === 'starting' ? 'Starting training…' : 'Training in progress';
+                text.textContent   = status === 'starting' ? 'Starting search…' : 'Parameter search running';
                 stopBtn.style.display = '';
                 stopBtn.disabled   = false;
             } else if (status === 'stopping') {
@@ -1177,11 +1524,16 @@
             const light = document.body.classList.toggle('light');
             localStorage.setItem('auto-sft-theme', light ? 'light' : 'dark');
             document.getElementById('themeToggle').textContent = light ? '🌋' : '🌴';
+            // The chart bakes its colours into SVG attributes, so it has to be
+            // redrawn rather than restyled.
+            renderScoreChart(lastRuns);
         }
         if (document.body.classList.contains('light'))
             document.getElementById('themeToggle').textContent = '🌋';
 
         // ── Bootstrap ─────────────────────────────────────────────────
+
+        restoreRunsOpen();
 
         // Fetch settings before the first render — the criterion block uses them to
         // caption sessions that predate provenance recording. Failure is non-fatal.

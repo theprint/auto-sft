@@ -24,6 +24,8 @@ from .params import ExperimentConfig, config_hash
 from .eval import (
     Evaluator, EvalConfig, load_eval_samples, generate_adaptive_criterion,
     criterion_category, criterion_matches, CRITERIA_DISPLAY_NAMES,
+    JudgeAuthError, JudgeEmptyReply, chat_with_retries,
+    JUDGE_KEY_ENV_VARS, JUDGE_BASE_ENV_VARS,
 )
 from .logger import RunLogger, RunResult, EvalSample, print_run_summary
 from .data.loader import load_training_data
@@ -38,6 +40,13 @@ class LoopConfig:
     # Data
     train_data: str = "data/train.jsonl"
     eval_data: str = ""
+    # HF dataset subsets (what `datasets` calls a config). Ignored for local files.
+    train_subset: str = ""
+    eval_subset: str = ""
+    # Share of the training data held out for evaluation when no eval_data is
+    # given. 0 = hold out exactly eval_samples rows (the minimum that keeps the
+    # two sets disjoint). Never exceeds half the dataset.
+    eval_split_percent: float = 0.0
 
     # Training engine: 'peft' (default, vanilla PEFT) or 'unsloth' (Unsloth-accelerated)
     engine: str = "peft"
@@ -114,21 +123,29 @@ class AutoSFTLoop:
         self.logger = RunLogger(config.output_dir, config.session_id)
         self.logger.set_limits(config.max_runs, config.max_total_hours)
 
-        # Initialize evaluator
+        # Initialize evaluator. Credentials resolve inside Evaluator via
+        # resolve_judge_credentials(), which honours AUTO_SFT_EVAL_API_KEY /
+        # AUTO_SFT_EVAL_API_BASE as documented as well as the OPENAI_* names.
         if config.eval_config:
             self.evaluator = Evaluator(config.eval_config)
         else:
-            # Build eval config from LoopConfig fields
-            api_base = config.eval_api_base or os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
-            api_key = config.eval_api_key or os.environ.get("OPENAI_API_KEY")
-            
             self.evaluator = Evaluator(EvalConfig(
-                base_url=api_base,
-                api_key=api_key,
+                base_url=config.eval_api_base or "",
+                api_key=config.eval_api_key or "",
                 model=config.eval_model,
                 criteria=config.eval_criteria,
                 num_samples=config.eval_samples,
             ))
+        print(f"[loop] Judge: {self.evaluator.describe_endpoint()}")
+
+        # Session-level caches — this data is identical for every run in a session,
+        # so paying to recompute it per run just slows the search down. Declared
+        # before the criterion block below, which loads the data to build a rubric.
+        self._dataset_cache: dict = {}            # max_seq_length -> tokenized Dataset
+        self._train_rows: Optional[list] = None    # normalized rows, holdout removed
+        self._eval_prompts: Optional[list] = None  # [(input, expected), ...]
+        self._base_responses: Optional[list] = None  # base model outputs for eval prompts
+        self._holdout_note: str = ""               # how the split was made, for the log
 
         # Criterion: use custom override if provided, otherwise auto-generate
         if config.custom_criterion:
@@ -156,10 +173,11 @@ class AutoSFTLoop:
         else:
             print(f"[loop] Generating dataset-adapted criterion for '{config.eval_criteria}'...")
             try:
-                import itertools
-                raw = load_training_data(config.train_data)
-                # Cap at 200 entries to avoid loading huge datasets into memory
-                entries = list(itertools.islice(raw, 200))
+                # Build the rubric from *training* rows only. Showing the judge the
+                # very rows it will later score would calibrate the rubric to the
+                # answers it's grading.
+                self._prepare_data()
+                entries = (self._train_rows or [])[:200]  # cap: keep memory sane
                 adaptive = generate_adaptive_criterion(
                     client=self.evaluator.client,
                     model=config.eval_model,
@@ -174,21 +192,22 @@ class AutoSFTLoop:
                     configured_category=config.eval_criteria,
                 )
                 print("[loop] Adaptive criterion active")
+            except JudgeAuthError as e:
+                # Not a rubric problem — the judge is unusable, and every run
+                # would score 0.0. Fail here instead of after the whole search,
+                # and don't leave the session sitting at "running" in the UI.
+                self.logger.mark_error(str(e))
+                raise
             except Exception as e:
                 print(f"[loop] Adaptive criterion generation failed, using default: {e}")
 
         # State
         self.should_stop = False
         self.user_stopped = False   # True only when user explicitly requests stop
+        self.fatal_error: Optional[str] = None  # set when the session dies, not ends
         self.runs_without_improvement = 0
         self.start_time: Optional[float] = None
         self.last_improvement_time: Optional[float] = None
-
-        # Session-level caches — this data is identical for every run in a session,
-        # so paying to recompute it per run just slows the search down.
-        self._dataset_cache: dict = {}            # max_seq_length -> tokenized Dataset
-        self._eval_prompts: Optional[list] = None  # [(input, expected), ...]
-        self._base_responses: Optional[list] = None  # base model outputs for eval prompts
 
         # TF32 gives a free matmul speedup on Ampere+ GPUs with negligible
         # precision impact for training.
@@ -205,6 +224,103 @@ class AutoSFTLoop:
         self.should_stop = True
         self.user_stopped = True
 
+    def _prepare_data(self) -> None:
+        """Load the dataset once and settle the train/eval split for the session.
+
+        Runs before the first training run so every run trains on exactly the
+        same rows and is scored on exactly the same held-out rows. When no
+        separate eval file is configured the holdout is carved out of the
+        training data and *removed from it* — scoring a model on rows it just
+        trained on measures memorisation, and rewards whichever config overfits
+        hardest, which is the opposite of what the search is for.
+        """
+        from .data.loader import (
+            split_holdout, to_prompt_pairs, pick_spread, resolve_holdout_size,
+        )
+
+        if self._train_rows is not None:
+            return  # already settled for this session
+
+        print(f"[data] Loading training data from {self.config.train_data}")
+        all_rows = list(load_training_data(
+            self.config.train_data, subset=self.config.train_subset))
+        total = len(all_rows)
+        if total == 0:
+            raise ValueError(
+                f"Training dataset is empty: {self.config.train_data}\n"
+                f"The file exists but contains no valid examples.\n"
+                f"Check that the dataset has instruction/output fields."
+            )
+
+        if self.config.eval_data:
+            # A dedicated eval set is already disjoint from training — use it all.
+            print(f"[eval] Loading eval samples from {self.config.eval_data}")
+            self._eval_prompts = load_eval_samples(
+                self.config.eval_data, self.config.eval_samples,
+                subset=self.config.eval_subset)
+            self._train_rows = all_rows
+            self._holdout_note = (
+                f"{total:,} training entries; {len(self._eval_prompts)} eval samples "
+                f"from {self.config.eval_data}")
+        else:
+            n_holdout, adjust = resolve_holdout_size(
+                total, self.config.eval_samples, self.config.eval_split_percent)
+            if adjust:
+                print(f"[eval] Note: {adjust}")
+            train_rows, holdout = split_holdout(all_rows, n_holdout)
+            self._train_rows = train_rows
+            # The holdout is excluded from training in full; the judge scores
+            # eval_samples of it (spread across the holdout, so a ratio larger
+            # than the judge budget still samples the whole dataset).
+            judged = pick_spread(holdout, self.config.eval_samples)
+            self._eval_prompts = to_prompt_pairs(judged)
+            if total == 1:
+                print("[eval] WARNING: dataset has a single entry — it is used for both "
+                      "training and evaluation. Scores here mean nothing; add more data "
+                      "or configure a separate eval set.")
+            elif len(judged) < self.config.eval_samples:
+                print(f"[eval] WARNING: asked for {self.config.eval_samples} eval samples "
+                      f"but only {len(judged)} could be held out of {total} entries.")
+            ratio = len(holdout) / total * 100 if total else 0
+            self._holdout_note = (
+                f"{total:,} entries -> {len(train_rows):,} for training, "
+                f"{len(holdout):,} held out ({ratio:.1f}%), "
+                f"{len(judged)} of those scored per run "
+                f"(evenly spread, excluded from training)")
+        print(f"[data] {self._holdout_note}")
+
+    def _report_budget_coverage(self) -> None:
+        """Say up front how much of the data each run's budget will cover.
+
+        Stated as a plain fact, not a warning: search runs are short probes by
+        design, and a run touching a slice of the data is the point of the
+        exercise, not a problem to flag. Coverage is only worth warning about for
+        the final fine-tune, where a full pass is usually the intent.
+
+        Batch size and gradient accumulation are part of the search space, so a
+        fixed step budget covers a *range* — the run-by-run figure is logged in
+        `_run_single` once a config has actually been sampled.
+        """
+        from .budget import coverage, coverage_range_phrase
+        from .params import BATCH_SIZES, GRADIENT_ACCUMULATION
+
+        n_rows = len(self._train_rows or [])
+        if not n_rows:
+            return
+
+        steps = self.config.max_steps or 0
+        if steps <= 0:
+            print(f"[budget] Runs are time-budgeted ({self.config.run_time_minutes} min), "
+                  f"so coverage of the {n_rows:,} training entries depends on how many "
+                  f"steps fit — reported per run once each finishes.")
+            return
+
+        lo = coverage(steps, min(BATCH_SIZES), min(GRADIENT_ACCUMULATION), n_rows)
+        hi = coverage(steps, max(BATCH_SIZES), max(GRADIENT_ACCUMULATION), n_rows)
+        print(f"[budget] {steps} steps/run over {n_rows:,} training entries: "
+              f"{coverage_range_phrase(lo, hi)}, depending on the batch size and "
+              f"gradient accumulation sampled for each run.")
+
     def run(self, config_generator: Callable[[], ExperimentConfig]) -> None:
         """Run the optimization loop."""
         print(f"\n{'#'*60}")
@@ -220,6 +336,14 @@ class AutoSFTLoop:
         print(f"Early stop: {self.config.early_stop_runs} runs or {self.config.early_stop_minutes} min without improvement")
         print(f"Web UI: http://<your-ip>:{self.config.web_port}")
         print(f"{'#'*60}\n")
+
+        # Settle the train/eval split before any training happens, so no run can
+        # be scored on rows another part of the session trained on. Usually
+        # already done during criterion generation; this is the guard for the
+        # custom-criterion path, which skips it.
+        if self._train_rows is None:
+            self._prepare_data()
+        self._report_budget_coverage()
 
         self.start_time = time.time()
         self.last_improvement_time = self.start_time
@@ -264,46 +388,71 @@ class AutoSFTLoop:
             # Mark run as started for web UI
             self.logger.start_run(run_id)
 
-            # Run training
+            # Train and evaluate. Only this call is guarded: anything that goes
+            # wrong *after* a result exists must not be recorded as a failed run,
+            # or one exception while reporting turns a good run into two rows in
+            # runs.jsonl and inflates run_count.
             try:
                 result = self._run_single(run_id, exp_config)
-                self.logger.log_run(result)
-                print_run_summary(result)
-
-                # Track improvement
-                if result.is_best:
-                    self.runs_without_improvement = 0
-                    self.last_improvement_time = time.time()
-                else:
-                    self.runs_without_improvement += 1
-
-                # Feature 5: stop if perfect score
-                if self.logger.best_score >= 10.0:
-                    print(f"[loop] Perfect score (10/10) achieved — stopping early.")
-                    self.should_stop = True
-                    break
-
+            except JudgeAuthError as e:
+                # Nothing in this session can be scored — stop rather than
+                # grinding out a hundred runs of 0.0.
+                print(f"[loop] " + "!" * 60)
+                print(f"[loop] FATAL: {e}")
+                print(f"[loop] Judge: {self.evaluator.describe_endpoint()}")
+                print(f"[loop] Stopping the search — no run can be scored until this is fixed.")
+                print(f"[loop] " + "!" * 60)
+                self.logger.log_run(self._failed_result(run_id, config_str, exp_config, e))
+                self.fatal_error = str(e)
+                self.should_stop = True
+                break
             except Exception as e:
                 print(f"[loop] Run {run_id} failed: {e}")
                 import traceback
                 traceback.print_exc()
+                self.logger.log_run(self._failed_result(run_id, config_str, exp_config, e))
+                continue
 
-                # Log failed run
-                self.logger.log_run(RunResult(
-                    run_id=run_id,
-                    config_hash=config_str,
-                    config=exp_config.to_dict(),
-                    score=0.0,
-                    score_details=[],
-                    samples=[],
-                    judge_model=self.config.eval_model,
-                    training_time_seconds=0.0,
-                    timestamp=time.strftime("%Y-%m-%d %H:%M:%S"),
-                    error=str(e),
-                ))
+            # The run succeeded. Record it once, then report it — a failure in
+            # the reporting below is a cosmetic problem, not a failed run.
+            self.logger.log_run(result)
+            try:
+                print_run_summary(result)
+            except Exception as e:
+                print(f"[loop] (run {run_id} summary could not be printed: {e})")
+
+            # Track improvement
+            if result.is_best:
+                self.runs_without_improvement = 0
+                self.last_improvement_time = time.time()
+            else:
+                self.runs_without_improvement += 1
+
+            # Feature 5: stop if perfect score
+            if self.logger.best_score >= 10.0:
+                print(f"[loop] Perfect score (10/10) achieved — stopping early.")
+                self.should_stop = True
+                break
 
         # Done
         self._finish()
+
+    def _failed_result(
+        self, run_id: int, config_str: str, exp_config: ExperimentConfig, error: Exception,
+    ) -> RunResult:
+        """A RunResult standing in for a run that never produced a score."""
+        return RunResult(
+            run_id=run_id,
+            config_hash=config_str,
+            config=exp_config.to_dict(),
+            score=0.0,
+            score_details=[],
+            samples=[],
+            judge_model=self.config.eval_model,
+            training_time_seconds=0.0,
+            timestamp=time.strftime("%Y-%m-%d %H:%M:%S"),
+            error=str(error),
+        )
 
     def _run_single(self, run_id: int, config: ExperimentConfig) -> RunResult:
         """Run a single training + evaluation cycle."""
@@ -329,24 +478,10 @@ class AutoSFTLoop:
             print("[WARN]   pip install torch --index-url https://download.pytorch.org/whl/cu128")
             print("=" * 70)
 
-        # Load eval samples — auto-split from training data if no eval file given.
-        # Cached: identical for every run in the session.
+        # The train/eval split is settled once per session by _prepare_data(), so
+        # every run trains on the same rows and is scored on the same held-out ones.
         if self._eval_prompts is None:
-            if self.config.eval_data:
-                print(f"[eval] Loading eval samples from {self.config.eval_data}...")
-                self._eval_prompts = load_eval_samples(self.config.eval_data, self.config.eval_samples)
-            else:
-                print(f"[eval] No eval data configured — sampling last examples from training data...")
-                from .data.loader import load_training_data as _load_all
-                all_data = _load_all(self.config.train_data)
-                first = max(0, len(all_data) - self.config.eval_samples)
-                self._eval_prompts = []
-                for i in range(first, len(all_data)):
-                    entry = all_data[i]
-                    instruction = entry.get("instruction", "")
-                    inp = entry.get("input", "")
-                    full_input = f"{instruction}\n{inp}".strip() if inp else instruction
-                    self._eval_prompts.append((full_input, entry.get("output", "")))
+            self._prepare_data()
         eval_prompts = self._eval_prompts
 
         # Load base model for before-training responses
@@ -446,9 +581,8 @@ class AutoSFTLoop:
             model = get_peft_model(model, lora_config)
             model.print_trainable_parameters()
 
-        # Load training data
-        print(f"[train] Loading data from {self.config.train_data}")
-        train_dataset = self._load_dataset(self.config.train_data, tokenizer, config.training.max_seq_length)
+        # Tokenize the held-out-free training rows (cached per sequence length)
+        train_dataset = self._load_dataset(tokenizer, config.training.max_seq_length)
 
         # Decide the per-run budget: a fixed step count (deterministic, preferred
         # for fast iteration) or a real wall-clock time budget enforced by a callback.
@@ -458,6 +592,12 @@ class AutoSFTLoop:
             # Fixed step count. warmup_ratio resolves against this finite horizon.
             step_arg = self.config.max_steps
             budget_desc = f"{step_arg} steps (fixed max_steps)"
+            # With a fixed step budget the run may not complete a full pass, so
+            # say how much of the data it will actually touch.
+            from .budget import coverage_note
+            print("[budget] " + coverage_note(
+                step_arg, config.training.batch_size,
+                config.training.gradient_accumulation_steps, len(train_dataset)))
         else:
             # Time-budgeted. HF needs a finite step horizon for the LR scheduler,
             # but we don't know how many steps fit in the time window — so give it a
@@ -482,6 +622,12 @@ class AutoSFTLoop:
             bf16=(device == "cuda" and dtype == torch.bfloat16),
             report_to="none",
             seed=config.seed,
+            # The trainer shuffles, so a partial pass is a random sample across
+            # the whole dataset rather than the front of the file. Pin the data
+            # order to the session seed (not the per-run config seed) so every
+            # run sees the same examples in the same order — otherwise configs
+            # would be compared on different subsets of the data.
+            data_seed=self.config.seed,
         )
 
         # Train
@@ -496,6 +642,16 @@ class AutoSFTLoop:
         trainer.train()
 
         training_time = time.time() - start
+
+        # Actual coverage — the only figure available for a time-budgeted run,
+        # and the honest one for a step-budgeted run that stopped early.
+        steps_done = int(getattr(trainer.state, "global_step", 0) or 0)
+        if steps_done:
+            from .budget import coverage_note
+            print("[budget] " + coverage_note(
+                steps_done, config.training.batch_size,
+                config.training.gradient_accumulation_steps, len(train_dataset),
+                prefix="actual: "))
 
         # Generate tuned model responses (after training)
         print(f"[eval] Generating tuned model responses...")
@@ -534,25 +690,31 @@ class AutoSFTLoop:
         for i, ((prompt, expected), base_resp, tuned_resp) in enumerate(zip(eval_prompts, base_responses, tuned_responses)):
             samples_with_responses.append((prompt, tuned_resp))
 
-        # Score — dispatch based on eval mode
+        # Score — dispatch based on eval mode.
+        #
+        # Either way the trained model is released BEFORE anything large loads.
+        # On a single-GPU box the scorer is itself a big model — a local judge
+        # (LM Studio on the same machine) or the vLLM process lm-eval spawns —
+        # and sitting on ~13GB of VRAM while it starts pushes it into shared
+        # memory, turning seconds into minutes or an outright OOM. Everything
+        # this run still needs is already in samples_with_responses; the lm-eval
+        # path additionally needs merged weights, which are written to disk while
+        # the model is still loaded and read back afterwards.
+        merged_for_eval = None
+        if self.config.eval_mode == "lm-eval":
+            merged_for_eval = self._export_merged_for_eval(model, tokenizer, str(output_dir))
+
+        del model, trainer
+        import gc
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
         if self.config.eval_mode == "lm-eval":
             score, details, eval_samples = self._score_lm_eval(
-                model, tokenizer, device, config.training.max_seq_length, run_id, str(output_dir)
+                merged_for_eval, samples_with_responses
             )
-            del model
         else:
-            # Free the trained model BEFORE calling the judge. On a single-GPU
-            # box the judge is often a large local model (e.g. LM Studio on the
-            # same machine): if we sit on ~13GB of VRAM while it loads, it
-            # spills into shared memory and every score takes minutes instead
-            # of seconds. All we need from this run is already in
-            # samples_with_responses.
-            del model, trainer
-            import gc
-            gc.collect()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-
             # Default: LLM-as-judge (existing path)
             score, details = self.evaluator.score_batch(samples_with_responses)
 
@@ -585,8 +747,12 @@ class AutoSFTLoop:
             judge_model=self.config.eval_model,
         )
 
-    def _load_dataset(self, path: str, tokenizer, max_length: int) -> Dataset:
-        """Load and tokenize dataset using the data loader module.
+    def _load_dataset(self, tokenizer, max_length: int) -> Dataset:
+        """Format and tokenize the session's training rows.
+
+        Works from `self._train_rows` — the split settled by `_prepare_data()`,
+        with the evaluation holdout already removed — so nothing that gets
+        scored can leak back in here.
 
         Cached per max_seq_length: the tokenized result is identical for every
         run using the same sequence length, and there are only a few possible
@@ -596,26 +762,31 @@ class AutoSFTLoop:
             print(f"[train] Using cached tokenized dataset (max_length={max_length})")
             return self._dataset_cache[max_length]
 
-        # Load normalized dataset
-        dataset = load_training_data(path, max_length=max_length)
-        
-        if len(dataset) == 0:
+        if self._train_rows is None:
+            self._prepare_data()
+
+        rows = self._train_rows or []
+        if len(rows) == 0:
             raise ValueError(
-                f"Training dataset is empty: {path}\n"
-                f"The file exists but contains no valid examples.\n"
-                f"Check that the dataset has instruction/output fields."
+                f"No training rows left for {self.config.train_data}\n"
+                f"The dataset loaded but every row went to the evaluation holdout.\n"
+                f"Lower the evaluation split, or use a larger dataset."
             )
-        
+
+        dataset = Dataset.from_list(rows)
+        print(f"[train] Training on {len(dataset):,} entries "
+              f"(evaluation holdout excluded)")
+
         # Validate required columns exist
         required = {"instruction", "output"}
         missing = required - set(dataset.column_names)
         if missing:
             raise ValueError(
-                f"Dataset at {path} is missing required columns: {missing}\n"
+                f"Dataset at {self.config.train_data} is missing required columns: {missing}\n"
                 f"Found columns: {dataset.column_names}\n"
                 f"Expected format: {{instruction, input (optional), output}}"
             )
-        
+
         # Format as conversation text using the model's chat template when available
         def format_text(example):
             instruction = example.get("instruction", "")
@@ -660,27 +831,15 @@ class AutoSFTLoop:
         self._dataset_cache[max_length] = tokenized
         return tokenized
 
-    def _score_lm_eval(
-        self, model, tokenizer, device: str, max_seq_length: int, run_id: int, output_dir: str,
-    ) -> tuple[float, list, list]:
-        """Score using lm-eval benchmarks with vLLM backend.
+    def _export_merged_for_eval(self, model, tokenizer, output_dir: str) -> Optional[Path]:
+        """Write merged base+adapter weights to disk for lm-eval to load.
 
-        Merges the LoRA adapter into base weights for evaluation, then runs
-        standardized benchmarks via benchmark_eval.py.
-
-        Returns (score, details, eval_samples) compatible with RunResult.
+        Must run while the trained model is still in memory, but deliberately
+        *before* it is freed — lm-eval then loads these weights in a separate
+        vLLM process with the GPU to itself. Returns the path, or None if the
+        merge failed (caller falls back to the judge).
         """
-        try:
-            from .benchmark_eval import BenchmarkEvaluator
-        except ImportError as e:
-            print(f"[eval] Fallback to LM-judge (reason: {e}) — no eval_samples available in lm-eval context")
-            score, details = self.evaluator.score_batch([])
-            return score, details, []
-
-        import tempfile
         merged_path = Path(output_dir) / "merged_for_eval"
-
-        # Merge LoRA adapter into base weights for lm-eval compatibility
         print(f"[eval] Merging LoRA adapter for lm-eval...")
         try:
             from peft import PeftModel
@@ -690,10 +849,52 @@ class AutoSFTLoop:
                 merged_model = model  # Already merged or not PEFT
             merged_model.save_pretrained(str(merged_path))
             tokenizer.save_pretrained(str(merged_path))
+            return merged_path
         except Exception as e:
-            print(f"[eval] Fallback to LM-judge (reason: {e}) — no eval_samples available in lm-eval context")
-            score, details = self.evaluator.score_batch([])
-            return score, details, []
+            print(f"[eval] Could not merge adapter for lm-eval: {e}")
+            return None
+
+    def _judge_fallback(
+        self, reason: str, samples: list,
+    ) -> tuple[float, list, list]:
+        """Score with the LLM judge when lm-eval can't run.
+
+        The samples are the same before/after pairs the judge path uses, so a
+        fallback produces a real score instead of the empty batch (a silent 0.0)
+        this used to hand back.
+        """
+        print(f"[eval] Falling back to LLM-as-judge: {reason}")
+        score, details = self.evaluator.score_batch(samples)
+        eval_samples = [
+            EvalSample(
+                prompt=prompt,
+                base_response="",
+                tuned_response=response,
+                score=details[i][0] if i < len(details) else 0.0,
+                judge_raw=details[i][1] if i < len(details) else "",
+            )
+            for i, (prompt, response) in enumerate(samples)
+        ]
+        return score, details, eval_samples
+
+    def _score_lm_eval(
+        self, merged_path: Optional[Path], samples: list,
+    ) -> tuple[float, list, list]:
+        """Score using lm-eval benchmarks with the vLLM backend.
+
+        Runs against weights already merged to disk by _export_merged_for_eval,
+        with the training model out of VRAM. Falls back to the LLM judge (using
+        `samples`) if lm-eval is unavailable or returns nothing.
+
+        Returns (score, details, eval_samples) compatible with RunResult.
+        """
+        try:
+            from .benchmark_eval import BenchmarkEvaluator
+        except ImportError as e:
+            return self._judge_fallback(f"lm-eval backend unavailable ({e})", samples)
+
+        if merged_path is None:
+            return self._judge_fallback("adapter merge failed", samples)
 
         # Run lm-eval benchmarks
         evaluator = BenchmarkEvaluator(
@@ -702,17 +903,16 @@ class AutoSFTLoop:
         )
 
         print(f"[eval] Running lm-eval benchmarks: {self.config.lm_eval_tasks}")
-        results = evaluator.run(model_path=str(merged_path))
-
-        # Clean up merged weights
-        import shutil
-        if merged_path.exists():
+        try:
+            results = evaluator.run(model_path=str(merged_path))
+        finally:
+            # These weights are a copy of the base model plus this run's adapter —
+            # gigabytes per run, and useless once scored.
+            import shutil
             shutil.rmtree(str(merged_path), ignore_errors=True)
 
         if not results or len(results) == 0:
-            print("[eval] Fallback to LM-judge (reason: no benchmark scores returned) — no eval_samples available in lm-eval context")
-            score, details = self.evaluator.score_batch([])
-            return score, details, []
+            return self._judge_fallback("no benchmark scores returned", samples)
 
         # Convert lm-eval results (0-1 scale per task) to 0-10 composite score
         scores_list = [r.score for r in results.values()]
@@ -761,7 +961,9 @@ class AutoSFTLoop:
             except Exception as e:
                 print(f"[loop] Analysis generation failed: {e}")
 
-        if self.user_stopped:
+        if self.fatal_error:
+            self.logger.mark_error(self.fatal_error)
+        elif self.user_stopped:
             self.logger.mark_stopped()
         else:
             self.logger.mark_complete()
@@ -807,13 +1009,18 @@ class AutoSFTLoop:
             f"Be specific and practical."
         )
 
-        response = self.evaluator.client.chat.completions.create(
+        # Same retry/empty-reply handling as scoring: a judge that returns an
+        # error payload used to crash this with 'NoneType' is not subscriptable.
+        analysis_text = chat_with_retries(
+            self.evaluator.client,
             model=self.evaluator.config.model,
             messages=[{"role": "user", "content": prompt}],
             max_tokens=400,
+            temperature=0.3,
+            timeout=self.evaluator.config.timeout,
+            attempts=3,
+            label="analysis",
         )
-
-        analysis_text = response.choices[0].message.content.strip()
         print(f"[loop] Analysis:\n{analysis_text}\n")
 
         # Save to analysis.txt
@@ -826,6 +1033,21 @@ class AutoSFTLoop:
         self.logger.set_analysis(analysis_text)
 
 
+def _force_utf8_output() -> None:
+    """Make stdout/stderr UTF-8 tolerant before anything prints model output.
+
+    Model samples are printed to the console and captured into training.log. On
+    native Windows both default to cp1252, so a single character outside that
+    codepage raised UnicodeEncodeError and killed the run — a log line is never
+    worth a dead run, hence errors="replace".
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass  # already wrapped, or not a real stream — nothing to fix
+
+
 def main():
     """CLI entry point."""
     import argparse
@@ -835,6 +1057,8 @@ def main():
     from .params import generate_random_config
     from .web import run_server
 
+    _force_utf8_output()
+
     # Load .env file from project root
     env_path = Path(__file__).parent.parent / ".env"
     load_dotenv(env_path)
@@ -842,7 +1066,15 @@ def main():
     parser = argparse.ArgumentParser(description="Auto-SFT: Automated LoRA SFT")
     parser.add_argument("--model", default="Qwen/Qwen2.5-0.5B", help="Base model")
     parser.add_argument("--train-data", default="data/train.jsonl", help="Training data path")
-    parser.add_argument("--eval-data", default="", help="Evaluation data path (leave blank to auto-sample from training data)")
+    parser.add_argument("--eval-data", default="", help="Evaluation data path (leave blank to hold out part of the training data)")
+    parser.add_argument("--train-subset", default="",
+                        help="Hugging Face dataset subset/config for --train-data (e.g. 'main' for openai/gsm8k)")
+    parser.add_argument("--eval-subset", default="",
+                        help="Hugging Face dataset subset/config for --eval-data")
+    parser.add_argument("--eval-split-percent", type=float, default=0.0,
+                        help="Share of the training data to hold out for evaluation when "
+                             "--eval-data is blank (0 = hold out exactly --eval-samples rows). "
+                             "Held-out rows are never trained on; capped at 50%%.")
     parser.add_argument("--run-time", type=float, default=5.0,
                         help="Wall-clock minutes per run (used when --max-steps is 0)")
     parser.add_argument("--max-steps", type=int, default=0,
@@ -909,6 +1141,9 @@ def main():
         base_model=args.model,
         train_data=args.train_data,
         eval_data=args.eval_data,
+        train_subset=args.train_subset,
+        eval_subset=args.eval_subset,
+        eval_split_percent=args.eval_split_percent,
         engine=args.engine,
         run_time_minutes=args.run_time,
         max_steps=args.max_steps,
@@ -969,7 +1204,29 @@ def main():
         web_thread.start()
         print(f"[web] UI available at http://<your-ip>:{args.web_port}")
 
-    loop = AutoSFTLoop(config)
+    # A judge that rejects us is a configuration problem, not a crash — report it
+    # as one. Setup runs a rubric-generation call, then a tiny preflight call, so
+    # a wrong key or endpoint surfaces here rather than as a hundred runs scored
+    # 0.0. Local judges that need no key pass both.
+    try:
+        loop = AutoSFTLoop(config)
+        if config.eval_mode != "lm-eval":
+            loop.evaluator.preflight()
+    except JudgeAuthError as e:
+        print("\n" + "=" * 70)
+        print("Cannot start: the evaluation judge rejected the request.")
+        print("=" * 70)
+        print(f"  {e}")
+        print(f"\nResolved endpoint: {config.eval_api_base or '(from environment)'}")
+        print(f"Judge model:       {config.eval_model}")
+        print("\nCheck, in this order:")
+        print(f"  1. the API key — set {' or '.join(JUDGE_KEY_ENV_VARS)}, "
+              f"or pass --eval-api-key")
+        print(f"  2. the base URL — set {' or '.join(JUDGE_BASE_ENV_VARS)}, "
+              f"or pass --eval-api-base")
+        print(f"  3. the model name — '{config.eval_model}' must exist at that endpoint")
+        print("=" * 70)
+        sys.exit(2)
 
     # Config generator — choose strategy based on --search flag
     import random

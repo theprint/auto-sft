@@ -45,8 +45,10 @@ finetuned/
 *.gguf
 *.zip
 
-# Training data (proprietary/large — not meant for the public repo)
-data/
+# Training data (proprietary/large — not meant for the public repo).
+# Anchored to the repo root: an unanchored "data/" also matched the
+# auto_sft/data/ package, silently keeping the data loader out of the repo.
+/data/
 
 # Live working config (personal settings) — see config/settings.example.json
 config/settings.json
@@ -58,6 +60,14 @@ PROJECT.md
 vision-support-plan.md
 docs/
 CLAUDE.md
+
+# Local compose overrides — auto-loaded by name, so machine-specific choices
+# here (e.g. bind-mounting source over the image) must not follow the repo
+.dockerignore.local
+docker-compose.override.yml
+
+# Promo/marketing assets (large captures, not part of the tool)
+promo-video/
 
 # Caches
 .uv-cache/

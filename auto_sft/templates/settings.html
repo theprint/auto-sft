@@ -158,6 +158,33 @@
             grid-template-columns: 1fr 1fr;
             gap: 14px;
         }
+
+        /* Dataset / budget info lines — facts about the current configuration,
+           not settings, so they read quieter than a label. */
+        .data-info {
+            display: none;
+            font-size: 12px;
+            line-height: 1.55;
+            color: #8a8a8a;
+            background: #1e1e1e;
+            border: 1px solid #2e2e2e;
+            border-left: 3px solid #3a3a3a;
+            border-radius: 6px;
+            padding: 9px 12px;
+            margin: -2px 0 14px;
+        }
+        .data-info.shown { display: block; }
+        .data-info.busy  { color: #666; }
+        .data-info.warn  { border-left-color: #fbbf24; color: #fbbf24; }
+        .data-info.err   { border-left-color: #7f1d1d; color: #fca5a5; }
+        .data-info strong { color: #ddd; font-weight: 600; }
+        .data-info.warn strong, .data-info.err strong { color: inherit; }
+        .data-info .di-sep { color: #444; margin: 0 7px; }
+        body.light .data-info { background: #f0faf6; border-color: #c0e0d0; border-left-color: #a8d8c0; color: #407058; }
+        body.light .data-info strong { color: #0d2018; }
+        body.light .data-info.warn { border-left-color: #f59e0b; color: #b45309; }
+        body.light .data-info.err  { border-left-color: #dc2626; color: #b91c1c; }
+        body.light .data-info .di-sep { color: #c0e0d0; }
         @media (max-width: 600px) {
             .form-row { grid-template-columns: 1fr; }
         }
@@ -206,16 +233,35 @@
         .btn-secondary { background: #2e2e2e; border: 1px solid #3a3a3a; color: #ccc; }
         .btn-secondary:hover { background: #3a3a3a; color: #fff; }
 
-        /* Status flash */
+        /* Status toast — fixed to the viewport corner so it's visible no matter
+           how far down the (long) form the user has scrolled to hit Save. */
         .status-flash {
-            padding: 10px 14px;
-            border-radius: 6px;
-            margin-top: 14px;
-            display: none;
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            z-index: 1000;
+            min-width: 220px;
+            max-width: 360px;
+            padding: 12px 16px;
+            border-radius: 8px;
             font-size: 14px;
+            box-shadow: 0 6px 20px rgba(0,0,0,0.35);
+            display: none;
+            opacity: 0;
+            transform: translateY(-8px);
+            transition: opacity 0.2s ease, transform 0.2s ease;
         }
-        .status-flash.success { background: #14381a; border: 1px solid #166534; color: #86efac; display: block; }
-        .status-flash.error { background: #3b0d0d; border: 1px solid #7f1d1d; color: #fca5a5; display: block; }
+        .status-flash.success, .status-flash.error {
+            display: block;
+            opacity: 1;
+            transform: translateY(0);
+        }
+        .status-flash.success { background: #14381a; border: 1px solid #166534; color: #86efac; }
+        .status-flash.error { background: #3b0d0d; border: 1px solid #7f1d1d; color: #fca5a5; }
+        .status-flash.hide { opacity: 0; transform: translateY(-8px); }
+        @media (max-width: 520px) {
+            .status-flash { left: 16px; right: 16px; top: 16px; max-width: none; }
+        }
 
         /* File browser */
         .file-browser { margin-bottom: 14px; }
@@ -444,6 +490,21 @@
         .gguf-options.visible { display: block; }
         /* Visual disabled state for sections that depend on finetuning being enabled */
         .section-muted { opacity: 0.38; pointer-events: none; user-select: none; transition: opacity 0.2s; }
+        /* Why a section is dimmed. Sits outside the dimmed element, so it stays
+           legible — a greyed-out block with no explanation just reads as broken. */
+        .lock-note {
+            display: none;
+            font-size: 12px;
+            line-height: 1.5;
+            color: #fbbf24;
+            background: rgba(251, 191, 36, 0.08);
+            border: 1px solid rgba(251, 191, 36, 0.3);
+            border-radius: 6px;
+            padding: 8px 11px;
+            margin-bottom: 12px;
+        }
+        .lock-note.shown { display: block; }
+        body.light .lock-note { color: #b45309; background: #fffbeb; border-color: #f59e0b; }
         /* Upload fields dimmed when upload toggle is off */
         .upload-fields-muted { opacity: 0.38; pointer-events: none; transition: opacity 0.2s; }
         .gguf-options > label { font-size: 11px; color: #777; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 8px; display: block; }
@@ -485,8 +546,10 @@
         <div class="controls">
             <div class="status-indicator" id="statusIndicator"></div>
             <div class="status-text" id="statusText">Checking status...</div>
-            <button class="btn btn-primary" id="startBtn" onclick="startTraining()">&#9654; Start Training</button>
-            <button class="btn btn-stop" id="stopBtn" onclick="stopTraining()" style="display:none">&#9632; Stop Training</button>
+            <!-- "Start Search" not "Start Training": this launches the short
+                 hyperparameter search runs, not the final full fine-tune. -->
+            <button class="btn btn-primary" id="startBtn" onclick="startTraining()">&#9654; Start Search</button>
+            <button class="btn btn-stop" id="stopBtn" onclick="stopTraining()" style="display:none">&#9632; Stop Search</button>
         </div>
         <div class="stop-notice" id="stopNotice">
             ⏳ Stopping — waiting for the current run to finish before shutting down.
@@ -509,8 +572,12 @@
                             <div class="no-files">Loading...</div>
                         </div>
                         <div class="upload-zone" id="uploadZone">
-                            <input type="file" id="fileInput" accept=".json,.jsonl" multiple>
-                            Drop .json / .jsonl files here or click to upload
+                            <input type="file" id="fileInput"
+                                   accept=".json,.jsonl,.ndjson,.csv,.tsv,.parquet,.gz" multiple>
+                            Drop dataset files here or click to upload
+                            <div style="font-size:11px;color:#555;margin-top:4px">
+                                .jsonl · .ndjson · .json · .csv · .tsv · .parquet (also .gz)
+                            </div>
                         </div>
                         <div class="upload-progress" id="uploadProgress"></div>
                     </div>
@@ -523,9 +590,30 @@
                         <small>Click a file above, or type a Hugging Face dataset name</small>
                     </div>
                     <div class="form-group">
+                        <label>Subset <span style="color:#555;">(Hugging Face only)</span></label>
+                        <select name="train_subset" id="trainSubsetSelect" disabled>
+                            <option value="">— default —</option>
+                        </select>
+                        <small id="trainSubsetHint">Only some datasets are split into subsets.</small>
+                    </div>
+                </div>
+                <div class="data-info" id="trainDataInfo"></div>
+
+                <div class="form-row">
+                    <div class="form-group">
                         <label>Evaluation Data <span style="color:#555;">(optional)</span></label>
-                        <input type="text" name="eval_data" placeholder="Leave blank to auto-split 15%">
-                        <small>Leave blank to automatically use the last 15% of training samples</small>
+                        <input type="text" name="eval_data" placeholder="Leave blank to hold out part of the training data">
+                        <small>A separate file or HF dataset. For an HF subset use
+                               <code style="color:#f97316">owner/name:subset</code>.</small>
+                    </div>
+                    <div class="form-group">
+                        <label>Evaluation Data <span style="color:#555;">— note</span></label>
+                        <small style="margin-top:0">Used as the <strong>validation set</strong> for the
+                               full fine-tune: validation loss, overfitting detection and early
+                               stopping. Leave blank to hold a share of the training data back
+                               instead — set <strong>Validation rows</strong> under Auto Fine-tune below.
+                               The parameter search doesn't use it; it only needs the few samples
+                               its judge scores.</small>
                     </div>
                 </div>
             </div>
@@ -545,6 +633,10 @@
                         <small>Real wall-clock budget per run. Only used when <strong>Max Steps</strong> is 0.</small>
                     </div>
                 </div>
+                <!-- No coverage figure here on purpose. Search runs are short
+                     probes by design; telling the user a 75-step run won't cover
+                     67k entries is noise, not information. Coverage belongs to
+                     the fine-tune budget below, where a full pass is the intent. -->
                 <div class="form-row">
                     <div class="form-group">
                         <label>Max Runs</label>
@@ -637,6 +729,7 @@
                     <input type="password" name="hf_token" placeholder="hf_...">
                     <small>Required for gated models and datasets. Generate one at <a href="https://huggingface.co/settings/tokens" target="_blank">huggingface.co/settings/tokens</a>.</small>
                 </div>
+                <p class="lock-note" id="hfLockNote"></p>
                 <div id="hfUploadControls">
                     <div class="form-group" style="margin-top:10px">
                         <label class="gguf-toggle" style="margin-bottom:4px">
@@ -675,10 +768,59 @@
                         <input type="number" name="min_finetune_score" min="0" max="10" step="0.5">
                         <small>Auto fine-tune is blocked and manual start shows a warning if the best search score is below this. Set to <strong>0</strong> to disable.</small>
                     </div>
+                </div>
+                <div class="form-row">
                     <div class="form-group">
+                        <label>Fine-tune budget</label>
+                        <select name="finetune_budget" id="finetuneBudgetSelect" onchange="toggleFinetuneBudget(true)">
+                            <option value="epochs">Epochs — full passes over the dataset</option>
+                            <option value="steps">Max steps — fixed optimizer steps</option>
+                        </select>
+                        <small>Epochs scale with dataset size; steps give the same run length whatever the dataset.</small>
+                    </div>
+                    <div class="form-group" id="finetuneEpochsGroup">
                         <label>Fine-tune epochs</label>
                         <input type="number" name="finetune_epochs" min="1" max="100" step="1">
+                        <small>Number of complete passes over the training data.</small>
                     </div>
+                    <div class="form-group" id="finetuneStepsGroup" style="display:none">
+                        <label>Fine-tune max steps</label>
+                        <input type="number" name="finetune_max_steps" min="1" max="1000000" step="1">
+                        <small>Optimizer steps to train for. Training stops there even mid-epoch.</small>
+                    </div>
+                </div>
+                <!-- Coverage belongs here: the fine-tune is the run where a full
+                     pass is normally the intent, so falling short is worth saying. -->
+                <div class="data-info" id="coverageInfo"></div>
+
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>Validation rows</label>
+                        <input type="number" name="validation_rows" min="0" max="100000" step="50">
+                        <small>Rows held out of training to measure <strong>validation loss</strong>
+                               — the overfitting signal. Every one is used; nothing is held back
+                               unused. Cost scales with this number, precision only with its square
+                               root, so 500 suits most datasets — raise it for noisy or mixed-domain
+                               data. Ignored when Evaluation Data is set.</small>
+                    </div>
+                    <div class="form-group">
+                        <label>
+                            <input type="checkbox" name="finetune_early_stop" id="earlyStopCheck"
+                                   style="margin-right:6px; accent-color:#f97316"
+                                   onchange="toggleEarlyStop()">
+                            Stop when validation loss stops improving
+                        </label>
+                        <small>Keeps the best-scoring checkpoint instead of the last one. Off means
+                               validation loss is reported but never acted on.</small>
+                    </div>
+                    <div class="form-group" id="patienceGroup">
+                        <label>Early stop patience</label>
+                        <input type="number" name="finetune_early_stop_patience" min="1" max="20" step="1">
+                        <small>Evaluations to wait for an improvement before stopping. Validation
+                               runs about 20 times over a fine-tune.</small>
+                    </div>
+                </div>
+                <div class="form-row">
                     <div class="form-group">
                         <label>Max merges to keep</label>
                         <input type="number" name="max_merges" min="0" max="20" step="1">
@@ -690,6 +832,10 @@
             <!-- GGUF Export -->
             <div class="section" id="ggufSection">
                 <h2>GGUF Export</h2>
+                <!-- The lock notice lives outside #ggufBody so it stays readable
+                     and clickable while the body is dimmed. -->
+                <p class="lock-note" id="ggufLockNote"></p>
+                <div id="ggufBody">
                 <label class="gguf-toggle">
                     <input type="checkbox" id="ggufExportCheck" onchange="toggleGgufOptions()">
                     Export to GGUF after fine-tuning
@@ -745,6 +891,7 @@
                         </div>
                     </div>
                 </div>
+                </div><!-- /#ggufBody -->
             </div>
 
             <div class="form-actions">
@@ -779,6 +926,170 @@
             renderCriterionStamp();
         });
 
+        // ── Dataset inspection: subsets, entry counts, coverage ───────
+        // One /api/data/info call answers all three, so everything below is
+        // driven from its last result rather than re-querying per field.
+
+        let lastDataInfo = null;
+        let searchSpace = { batch_sizes: [1], gradient_accumulation: [1] };
+        let dataInfoTimer = null;
+        let dataInfoSeq = 0;          // guards against out-of-order responses
+
+        {% include "_coverage.html" %}
+
+        function scheduleDataInfo() {
+            clearTimeout(dataInfoTimer);
+            dataInfoTimer = setTimeout(refreshDataInfo, 500);
+        }
+
+        async function refreshDataInfo() {
+            const form   = document.getElementById('settingsForm');
+            const source = (form.elements['train_data'].value || '').trim();
+            const infoEl = document.getElementById('trainDataInfo');
+            const subset = (form.elements['train_subset'].value || '').trim();
+
+            if (!source) {
+                hideInfo(infoEl);
+                lastDataInfo = null;
+                applySubsetOptions(null);
+                renderCoverage();
+                return;
+            }
+
+            const seq = ++dataInfoSeq;
+            setInfo(infoEl, 'Checking dataset…', 'busy');
+            try {
+                // Send the live form values so the holdout preview matches what
+                // is on screen, saved or not.
+                const params = new URLSearchParams({
+                    source,
+                    subset,
+                    eval_samples:       form.elements['eval_samples'].value || '5',
+                    validation_rows:    form.elements['validation_rows'].value || '500',
+                    eval_data:          form.elements['eval_data'].value || '',
+                });
+                const res = await fetch('/api/data/info?' + params.toString());
+                const info = await res.json();
+                if (seq !== dataInfoSeq) return;   // a newer request already answered
+                lastDataInfo = info;
+                applySubsetOptions(info);
+                renderDataInfo(info);
+                renderCoverage();
+            } catch (e) {
+                if (seq !== dataInfoSeq) return;
+                setInfo(infoEl, 'Could not reach the server to inspect the dataset.', 'warn');
+            }
+        }
+
+        // Fill the subset dropdown from what the Hub reports, preserving the
+        // saved value when it's still valid. Never blocks: a dataset with no
+        // subsets just leaves the control disabled.
+        function applySubsetOptions(info) {
+            const sel  = document.getElementById('trainSubsetSelect');
+            const hint = document.getElementById('trainSubsetHint');
+            const current = sel.value;
+            const subsets = (info && info.subsets) || [];
+
+            if (!info || info.kind === 'local') {
+                sel.innerHTML = '<option value="">— not applicable —</option>';
+                sel.value = '';
+                sel.disabled = true;
+                hint.textContent = 'Local files have no subsets.';
+                return;
+            }
+            if (subsets.length === 0) {
+                sel.innerHTML = '<option value="">— default —</option>';
+                sel.value = '';
+                sel.disabled = true;
+                hint.textContent = info.error
+                    ? 'Could not list subsets — the default will be used.'
+                    : 'This dataset has no subsets.';
+                return;
+            }
+
+            sel.disabled = false;
+            const opts = ['<option value="">— default —</option>']
+                .concat(subsets.map(s =>
+                    `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`));
+            sel.innerHTML = opts.join('');
+            // Keep the saved/selected subset if the dataset still offers it.
+            sel.value = subsets.includes(current) ? current : '';
+            hint.textContent = info.subset_required
+                ? `Required — this dataset has ${subsets.length} subsets and no default.`
+                : `${subsets.length} subsets available.`;
+        }
+
+        function renderDataInfo(info) {
+            const el = document.getElementById('trainDataInfo');
+            if (info.error) {
+                setInfo(el, escapeHtml(info.error), info.subset_required ? 'warn' : 'err');
+                return;
+            }
+            const sep = '<span class="di-sep">·</span>';
+            const bits = [];
+            bits.push(`<strong>${fmtInt(info.rows)}</strong> entries`);
+            if (info.has_eval_data) {
+                bits.push('evaluation uses the separate dataset above, so all entries are trained on');
+            } else if (info.holdout_rows) {
+                bits.push(`<strong>${fmtInt(info.holdout_rows)}</strong> held out for validation`);
+                bits.push(`<strong>${fmtInt(info.train_rows)}</strong> for training`);
+            }
+            let html = bits.join(sep);
+            if (info.holdout_note) html += `<br>${escapeHtml(info.holdout_note)}`;
+            const splits = info.splits || {};
+            const others = Object.keys(splits).filter(s => s !== 'train');
+            if (others.length) {
+                html += `<br>Other splits in this dataset: `
+                      + others.map(s => `${escapeHtml(s)} (${fmtInt(splits[s])})`).join(', ')
+                      + ` — Auto-SFT trains on <code>train</code>.`;
+            }
+            setInfo(el, html, info.rows ? '' : 'warn');
+        }
+
+        // How much of the training data the FULL FINE-TUNE will cover.
+        //
+        // Deliberately not shown for the parameter search: those runs are short
+        // probes over a slice of the data by design, so "this won't cover your
+        // dataset" is noise there. Here it's a real decision — an epoch count is
+        // exactly the number of passes, and a step budget may quietly be less
+        // than one.
+        function renderCoverage() {
+            const el   = document.getElementById('coverageInfo');
+            const form = document.getElementById('settingsForm');
+            const rows = lastDataInfo && lastDataInfo.train_rows;
+            if (!rows) { hideInfo(el); return; }
+
+            const useSteps = form.elements['finetune_budget'].value === 'steps';
+            if (!useSteps) {
+                const epochs = parseInt(form.elements['finetune_epochs'].value, 10) || 1;
+                setInfo(el, `Fine-tune: <strong>${epochs}</strong> epoch(s) over `
+                          + `<strong>${fmtInt(rows)}</strong> training entries — `
+                          + `<strong>${escapeHtml(coveragePhrase(epochs))}</strong>.`);
+                return;
+            }
+
+            const steps = parseInt(form.elements['finetune_max_steps'].value, 10) || 0;
+            if (steps <= 0) { hideInfo(el); return; }
+
+            // Batch size comes from the winning config, which the search hasn't
+            // chosen yet — so bound it by the search space rather than guessing.
+            const bs = searchSpace.batch_sizes, ga = searchSpace.gradient_accumulation;
+            const lo = steps * Math.min(...bs) * Math.min(...ga) / rows;
+            const hi = steps * Math.max(...bs) * Math.max(...ga) / rows;
+            let html = `Fine-tune: <strong>${fmtInt(steps)}</strong> steps over `
+                     + `<strong>${fmtInt(rows)}</strong> training entries — `
+                     + `<strong>${escapeHtml(coverageRangePhrase(lo, hi))}</strong>, `
+                     + `depending on the batch size the search settles on. `
+                     + `The exact figure appears on the <a href="/finetune">Training</a> page.`;
+            let cls = '';
+            if (hi < 1) {
+                cls = 'warn';
+                html += `<br>⚠ Even at the largest batch size this is under one full pass — `
+                      + `the fine-tune would see only part of your data.`;
+            }
+            setInfo(el, html, cls);
+        }
+
         // ── GGUF quant chips ──────────────────────────────────────────
         function toggleGgufOptions() {
             const on = document.getElementById('ggufExportCheck').checked;
@@ -792,18 +1103,68 @@
             _updateGgufMuted();
         }
 
+        // ── Fine-tune budget (epochs vs. max steps) ───────────────────
+        // Both inputs stay in the form so switching modes never loses the other
+        // value — the server decides which one applies from finetune_budget.
+        // Patience only means anything when early stopping is on.
+        function toggleEarlyStop() {
+            const on = document.getElementById('earlyStopCheck').checked;
+            document.getElementById('patienceGroup').classList.toggle('upload-fields-muted', !on);
+        }
+
+        function toggleFinetuneBudget(fromUser) {
+            const steps = document.getElementById('finetuneBudgetSelect').value === 'steps';
+            document.getElementById('finetuneEpochsGroup').style.display = steps ? 'none' : '';
+            document.getElementById('finetuneStepsGroup').style.display  = steps ? ''     : 'none';
+            // Picking "steps" with no step count would quietly fall back to
+            // epochs on the server, so seed a usable number instead.
+            if (steps && fromUser) {
+                const field = document.getElementById('settingsForm').elements['finetune_max_steps'];
+                if (field && !(parseInt(field.value, 10) > 0)) field.value = 500;
+            }
+        }
+
         // ── Finetune-dependent sections (GGUF + HF upload) ────────────
         function toggleFinetuneDependent() {
             const on = document.getElementById('autoFinetuneCheck').checked;
             document.getElementById('hfUploadControls').classList.toggle('section-muted', !on);
+            setLockNote('hfLockNote', on ? '' :
+                'Enable <strong>Automatically start full fine-tune when search completes</strong> ' +
+                'under Auto Fine-tune to configure uploads.');
             _updateGgufMuted();
         }
 
-        // GGUF is muted unless both auto-finetune AND upload are enabled
+        // GGUF is muted unless both auto-finetune AND upload are enabled.
+        // The dimming goes on #ggufBody, not the whole section, so the note
+        // explaining it stays readable — a greyed block with no reason given
+        // is indistinguishable from a broken page. And the note names the
+        // control to change, because the upload checkbox can itself be dimmed
+        // (and can look ticked while its section is locked).
         function _updateGgufMuted() {
             const finetune = document.getElementById('autoFinetuneCheck').checked;
             const upload   = document.getElementById('hfUploadCheck').checked;
-            document.getElementById('ggufSection').classList.toggle('section-muted', !finetune || !upload);
+            const locked   = !finetune || !upload;
+            document.getElementById('ggufBody').classList.toggle('section-muted', locked);
+
+            let why = '';
+            if (!finetune && !upload) {
+                why = 'GGUF export needs <strong>Auto Fine-tune</strong> enabled, then ' +
+                      '<strong>Upload merged model to HuggingFace</strong>.';
+            } else if (!finetune) {
+                why = 'GGUF export needs <strong>Automatically start full fine-tune when ' +
+                      'search completes</strong> (Auto Fine-tune) enabled.';
+            } else if (!upload) {
+                why = 'GGUF export needs <strong>Upload merged model to HuggingFace after ' +
+                      'fine-tuning</strong> enabled (HuggingFace section).';
+            }
+            setLockNote('ggufLockNote', why);
+        }
+
+        function setLockNote(id, html) {
+            const el = document.getElementById(id);
+            if (!el) return;
+            el.innerHTML = html ? '🔒 ' + html : '';
+            el.classList.toggle('shown', !!html);
         }
 
         function applyQuantSelections(levels) {
@@ -845,6 +1206,17 @@
 
             // Reflect auto_finetune state on dependent sections
             toggleFinetuneDependent();
+            toggleFinetuneBudget();
+            toggleEarlyStop();
+
+            // The saved subset isn't a valid <option> until the dataset has been
+            // inspected, so stash it and let applySubsetOptions() restore it.
+            const savedSubset = settings.train_subset || '';
+            const sel = document.getElementById('trainSubsetSelect');
+            if (savedSubset && !Array.from(sel.options).some(o => o.value === savedSubset)) {
+                sel.innerHTML += `<option value="${escapeHtml(savedSubset)}">${escapeHtml(savedSubset)}</option>`;
+            }
+            sel.value = savedSubset;
 
             // Update description after settings are loaded
             updateCriteriaDescription(criteriaSelect.value);
@@ -858,14 +1230,20 @@
             for (const [key, value] of formData.entries()) {
                 if (['run_time_minutes', 'max_steps', 'max_runs', 'max_hours', 'seed', 'eval_samples',
                      'early_stop_runs', 'early_stop_hours', 'min_finetune_score',
-                     'finetune_epochs', 'max_merges'].includes(key)) {
-                    settings[key] = parseFloat(value);
+                     'finetune_epochs', 'finetune_max_steps', 'max_merges',
+                     'validation_rows', 'finetune_early_stop_patience'].includes(key)) {
+                    const num = parseFloat(value);
+                    // An empty field would stringify to null and overwrite a good
+                    // value with nothing — leave the key out so the server keeps
+                    // whatever it already has.
+                    if (Number.isFinite(num)) settings[key] = num;
                 } else {
                     settings[key] = value;
                 }
             }
             // Checkboxes only appear in FormData when checked; handle the unchecked case
             settings['auto_finetune'] = form.elements['auto_finetune'].checked;
+            settings['finetune_early_stop'] = form.elements['finetune_early_stop'].checked;
 
             // HF upload toggle
             settings['hf_upload'] = document.getElementById('hfUploadCheck').checked;
@@ -882,15 +1260,29 @@
                 body: JSON.stringify(settings),
             });
 
-            const statusEl = document.getElementById('statusMessage');
             if (res.ok) {
-                statusEl.textContent = 'Settings saved successfully.';
-                statusEl.className = 'status-flash success';
+                showToast('Settings saved successfully.', 'success');
+                // Holdout size and coverage depend on saved settings, so the
+                // info lines are stale until we re-ask.
+                refreshDataInfo();
             } else {
-                statusEl.textContent = 'Failed to save settings.';
-                statusEl.className = 'status-flash error';
+                showToast('Failed to save settings.', 'error');
             }
-            setTimeout(() => { statusEl.className = 'status-flash'; }, 3000);
+        }
+
+        // Top-right toast for save/error feedback — fixed to the viewport so it's
+        // visible regardless of scroll position on this long form. Fades out
+        // rather than vanishing so a second toast while one is showing doesn't jar.
+        let _toastTimer = null;
+        function showToast(text, type, durationMs) {
+            const el = document.getElementById('statusMessage');
+            clearTimeout(_toastTimer);
+            el.textContent = text;
+            el.className = 'status-flash ' + type;
+            _toastTimer = setTimeout(() => {
+                el.classList.add('hide');
+                setTimeout(() => { el.className = 'status-flash'; }, 220);
+            }, durationMs || 3000);
         }
 
         async function resetSettings() {
@@ -920,7 +1312,7 @@
                     startBtn.style.display  = 'none';
                 } else {
                     indicator.className      = 'status-indicator running';
-                    text.textContent         = `Training in progress · Session ${status.session_id}`;
+                    text.textContent         = `Parameter search running · Session ${status.session_id}`;
                     stopNotice.style.display = 'none';
                     startBtn.style.display   = 'none';
                     stopBtn.style.display    = '';
@@ -1163,7 +1555,7 @@
             const btn = document.getElementById('startBtn');
             const errEl = document.getElementById('startError');
             btn.disabled = true;
-            btn.textContent = 'Starting...';
+            btn.textContent = 'Starting search...';
             errEl.style.display = 'none';
 
             const stored = loadCriterion();
@@ -1185,7 +1577,7 @@
                 }
                 const err = await res.json();
                 btn.disabled = false;
-                btn.textContent = '\u25B6 Start Training';
+                btn.textContent = '\u25B6 Start Search';
                 const detail = err.detail;
                 if (res.status === 409 && detail && detail.error === 'criterion_mismatch') {
                     renderCriterionMismatch(detail);
@@ -1195,7 +1587,7 @@
                 }
             } catch (e) {
                 btn.disabled = false;
-                btn.textContent = '\u25B6 Start Training';
+                btn.textContent = '\u25B6 Start Search';
                 errEl.textContent = 'Could not reach the server.';
                 errEl.style.display = 'block';
             }
@@ -1239,10 +1631,7 @@
                 document.getElementById('stopBtn').style.display    = 'none';
             } else {
                 const err = await res.json();
-                const statusEl = document.getElementById('statusMessage');
-                statusEl.textContent = 'Failed to stop: ' + err.detail;
-                statusEl.className   = 'status-flash error';
-                setTimeout(() => { statusEl.className = 'status-flash'; }, 4000);
+                showToast('Failed to stop: ' + err.detail, 'error', 4000);
             }
             checkStatus();
         }
@@ -1271,6 +1660,8 @@
                 input.value = path;
                 input.style.borderColor = '#f97316';
                 setTimeout(() => input.style.borderColor = '', 1400);
+                if (field === 'train_data') refreshDataInfo();
+                if (field === 'eval_data')  renderCriterionStamp();
             }
         }
 
@@ -1318,12 +1709,39 @@
         if (document.body.classList.contains('light'))
             document.getElementById('themeToggle').textContent = '🌋';
 
+        // ── Dataset / coverage listeners ──────────────────────────────
+        (() => {
+            const form = document.getElementById('settingsForm');
+            // Debounced: typing a dataset name shouldn't hit the Hub per keystroke.
+            form.elements['train_data'].addEventListener('input', scheduleDataInfo);
+            form.elements['train_data'].addEventListener('change', refreshDataInfo);
+            document.getElementById('trainSubsetSelect')
+                .addEventListener('change', refreshDataInfo);
+            // Coverage is pure arithmetic on data we already have — update live.
+            // It describes the fine-tune budget, so it watches those fields
+            // (the search's Max Steps deliberately has no coverage readout).
+            form.elements['finetune_epochs'].addEventListener('input', renderCoverage);
+            form.elements['finetune_max_steps'].addEventListener('input', renderCoverage);
+            form.elements['finetune_budget'].addEventListener('change', renderCoverage);
+            form.elements['eval_data'].addEventListener('change', scheduleDataInfo);
+            form.elements['validation_rows'].addEventListener('change', scheduleDataInfo);
+            form.elements['eval_samples'].addEventListener('change', scheduleDataInfo);
+        })();
+
         // ── Bootstrap ─────────────────────────────────────────────────
         // initCriterion first so the textarea is populated, but the staleness
         // check only means something once loadSettings() has filled the form —
         // hence the re-render chained onto it.
         initCriterion();
-        loadSettings().then(renderCriterionStamp);
+        loadSettings().then(() => {
+            renderCriterionStamp();
+            // Search space first: the coverage range is meaningless without it.
+            return fetch('/api/search-space')
+                .then(r => r.json())
+                .then(s => { if (s && s.batch_sizes) searchSpace = s; })
+                .catch(() => {})
+                .then(refreshDataInfo);
+        });
         loadFiles();
         checkStatus();
         setInterval(checkStatus, 5000);

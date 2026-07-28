@@ -15,6 +15,8 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from pydantic import BaseModel
 import uvicorn
 
+from .eval import JUDGE_BASE_ENV_VARS, JUDGE_KEY_ENV_VARS
+
 # Load .env from project root so secrets resolve even when the server is
 # started directly (loop.py does the same for CLI runs)
 try:
@@ -87,6 +89,17 @@ DEFAULT_SETTINGS = {
     "model": "Qwen/Qwen2.5-1.5B",
     "train_data": "data/tinystories_train.jsonl",
     "eval_data": "",
+    # HF dataset subsets (a.k.a. configs). Empty = dataset's default.
+    "train_subset": "",
+    "eval_subset": "",
+    # Validation set for the FULL FINE-TUNE: rows held out to measure validation
+    # loss, detect overfitting and drive early stopping. An absolute count, not a
+    # share — every held-out row is used, and the cost scales with this number.
+    # The parameter search doesn't take a validation set: a short probe has no
+    # curve to draw, so it holds out only the few rows its judge scores.
+    "validation_rows": 500,
+    "finetune_early_stop": True,
+    "finetune_early_stop_patience": 3,
     "run_time_minutes": 5,
     "max_steps": 0,
     "max_runs": 50,
@@ -106,7 +119,11 @@ DEFAULT_SETTINGS = {
     "early_stop_hours": 1.0,
     "auto_finetune": False,
     "min_finetune_score": 7.0,
+    # Fine-tune budget: "epochs" (whole passes over the data) or "steps"
+    # (a fixed optimizer-step count). finetune_max_steps only applies to "steps".
+    "finetune_budget": "epochs",
     "finetune_epochs": 1,
+    "finetune_max_steps": 0,
     "max_merges": 3,
     "gguf_export": False,
     "gguf_quant_levels": ["Q8_0", "Q5_K_M", "Q4_K_M"],
@@ -117,10 +134,155 @@ DEFAULT_SETTINGS = {
 # Secrets come from the environment (or .env), not from settings.json on disk.
 # A value typed into the UI still works for the session, but anything matching
 # the environment is stripped before saving so tokens never land in the repo.
+#
+# The judge key names come from eval.py so the UI and the CLI resolve
+# credentials from the same list — two divergent lookups is exactly why CLI
+# searches used to score every run 0.0 while UI searches worked.
 _SECRET_ENV_FALLBACKS = {
     "hf_token":     ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"),
-    "eval_api_key": ("AUTO_SFT_EVAL_API_KEY", "OPENAI_API_KEY"),
+    "eval_api_key": JUDGE_KEY_ENV_VARS,
 }
+
+
+def _subprocess_env(settings: dict) -> dict:
+    """Environment for a training/fine-tune subprocess.
+
+    Judge credentials are exported under both the AUTO_SFT_* names (what the
+    docs use) and the OPENAI_* names (what the SDK uses), so the child resolves
+    the same endpoint the UI does. PYTHONIOENCODING keeps model samples from
+    killing the run on a cp1252 console — the child writes into a log file, and
+    a stray character in a sample is not worth a dead session.
+    """
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8:replace"}
+    if settings.get("hf_token"):
+        env["HF_TOKEN"] = settings["hf_token"]
+    key = _text(settings, "eval_api_key")
+    if key:
+        for var in JUDGE_KEY_ENV_VARS:
+            env[var] = key
+    base = _text(settings, "eval_api_base")
+    if base:
+        for var in JUDGE_BASE_ENV_VARS:
+            env[var] = base
+    return env
+
+
+def _session_elapsed_hours(session_dir: Path, state: dict) -> float:
+    """How long a session has run, in hours.
+
+    Prefers the figure the session measured for itself. The directory name looks
+    like a timestamp and is tempting to subtract from `now`, but that arithmetic
+    is wrong twice over: the name comes from whichever clock the training process
+    had (a container an hour ahead of the host yields a *negative* elapsed), and
+    for a finished session it keeps growing forever instead of reporting how long
+    the run actually took.
+
+    Falls through name → ISO stamps → directory mtime, so a session with no
+    recorded figure still gets a plausible number. Never raises: an unguarded
+    strptime on the name used to 500 the whole session list — and with it the
+    dashboard — for one oddly-named directory.
+    """
+    recorded = state.get("elapsed_hours")
+    if isinstance(recorded, (int, float)) and not isinstance(recorded, bool) and recorded >= 0:
+        return float(recorded)
+
+    try:
+        started = datetime.strptime(session_dir.name[:15], "%Y%m%d_%H%M%S")
+        derived = (datetime.now() - started).total_seconds() / 3600
+        if derived >= 0:
+            return derived
+    except (ValueError, TypeError):
+        pass
+
+    for key in ("updated_at", "completed_at"):
+        stamp = state.get(key)
+        if isinstance(stamp, str) and stamp:
+            try:
+                elapsed = (datetime.now() - datetime.fromisoformat(stamp)).total_seconds() / 3600
+                if elapsed >= 0:
+                    return elapsed
+            except ValueError:
+                continue
+
+    try:
+        mtime = datetime.fromtimestamp(session_dir.stat().st_mtime)
+        return max(0.0, (datetime.now() - mtime).total_seconds() / 3600)
+    except OSError:
+        return 0.0
+
+
+def _safe_child_dir(parent: Path, name: str) -> Path:
+    """Resolve `name` inside `parent`, refusing anything that escapes it.
+
+    Session IDs reach delete endpoints straight from the URL, so a plain-name
+    check plus a containment check is what stands between an id and `../`.
+    """
+    if not name or name in (".", "..") or Path(name).name != name:
+        raise HTTPException(400, "Invalid session ID")
+    target = (parent / name).resolve()
+    if target != parent.resolve() and parent.resolve() not in target.parents:
+        raise HTTPException(400, "Invalid session ID")
+    return target
+
+
+def _text(settings: dict, key: str) -> str:
+    """A settings value as trimmed text, tolerating null.
+
+    An empty field in the UI can reach settings.json as JSON null (an empty
+    number input stringifies to null), and `None.strip()` would take the whole
+    run down at launch — so coerce rather than assume.
+    """
+    return str(settings.get(key) or "").strip()
+
+
+_REQUIRED_SETTINGS = [("model", "Base Model"), ("train_data", "Training Data")]
+
+
+def _missing_required_setting(settings: dict) -> str | None:
+    """Name of the first required setting that's empty, or None if all are set.
+
+    Both `--model` and `--train-data` go straight into a subprocess argv; an
+    empty value there raises deep inside asyncio's exec rather than saying
+    which field needs filling in.
+    """
+    for key, label in _REQUIRED_SETTINGS:
+        if not _text(settings, key):
+            return label
+    return None
+
+
+def _validation_rows(settings: dict) -> int:
+    """Configured validation set size for the fine-tune, in rows.
+
+    The split helper caps it at half the dataset, so this only guards against
+    nonsense input. 0 is allowed and means "no validation curve".
+    """
+    try:
+        return max(0, int(float(settings.get("validation_rows") or 0)))
+    except (TypeError, ValueError):
+        return 500
+
+
+def _finetune_epochs(settings: dict) -> int:
+    """Configured epoch budget for the full fine-tune (at least 1)."""
+    try:
+        return max(1, int(float(settings.get("finetune_epochs") or 1)))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _finetune_max_steps(settings: dict) -> int:
+    """Step budget for the full fine-tune, or 0 when it runs in epoch mode.
+
+    Only honoured when the budget selector says "steps", so switching the mode
+    back to epochs doesn't need the step field cleared as well.
+    """
+    if str(settings.get("finetune_budget", "epochs")).lower() != "steps":
+        return 0
+    try:
+        return max(0, int(float(settings.get("finetune_max_steps") or 0)))
+    except (TypeError, ValueError):
+        return 0
 
 
 def _env_secret(env_vars: tuple) -> str:
@@ -227,9 +389,8 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
                         continue  # mid-write — skip this session for now
 
                     state = _reconcile_state(state, state_file, training_process["session_id"])
-                    session_start = datetime.strptime(session_dir.name[:15], "%Y%m%d_%H%M%S")
-                    elapsed_hours = (datetime.now() - session_start).total_seconds() / 3600
-                    
+                    elapsed_hours = _session_elapsed_hours(session_dir, state)
+
                     sessions.append({
                         "id": session_dir.name,
                         "run_count": state.get("run_count", 0),
@@ -245,7 +406,7 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
     @app.get("/api/sessions/{session_id}")
     async def get_session(session_id: str):
         """Get session details."""
-        session_dir = runs_path / session_id
+        session_dir = _safe_child_dir(runs_path, session_id)
         if not session_dir.exists():
             raise HTTPException(404, "Session not found")
 
@@ -259,12 +420,8 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
             except (json.JSONDecodeError, ValueError):
                 pass  # mid-write — return empty state
 
-        try:
-            session_start = datetime.strptime(session_id[:15], "%Y%m%d_%H%M%S")
-            state["elapsed_hours"] = (datetime.now() - session_start).total_seconds() / 3600
-            state["elapsed_minutes"] = state["elapsed_hours"] * 60
-        except:
-            pass
+        state["elapsed_hours"] = _session_elapsed_hours(session_dir, state)
+        state["elapsed_minutes"] = state["elapsed_hours"] * 60
 
         runs = []
         runs_file = session_dir / "runs.jsonl"
@@ -285,7 +442,7 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
     @app.get("/api/sessions/{session_id}/runs/{run_id}")
     async def get_run(session_id: str, run_id: int):
         """Get a specific run with samples."""
-        session_dir = runs_path / session_id
+        session_dir = _safe_child_dir(runs_path, session_id)
         if not session_dir.exists():
             raise HTTPException(404, "Session not found")
 
@@ -326,12 +483,14 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
     @app.get("/api/files")
     async def list_files():
         """List available data files in the data directory."""
+        from .data.loader import is_supported_data_file
+
         data_dir = Path("data")
         if not data_dir.exists():
             return {"files": []}
         files = []
         for f in sorted(data_dir.iterdir()):
-            if f.is_file() and f.suffix.lower() in {".json", ".jsonl"}:
+            if f.is_file() and is_supported_data_file(f.name):
                 files.append({
                     "name": f.name,
                     "path": f"data/{f.name}",
@@ -339,12 +498,82 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
                 })
         return {"files": files}
 
+    @app.get("/api/files/formats")
+    async def list_file_formats():
+        """Extensions the data loader accepts — drives the upload UI's filter."""
+        from .data.loader import UPLOAD_EXTENSIONS
+        return {"extensions": list(UPLOAD_EXTENSIONS)}
+
+    @app.get("/api/data/info")
+    async def data_info(
+        source: str = "",
+        subset: str = "",
+        split: str = "train",
+        eval_samples: Optional[int] = None,
+        validation_rows: Optional[int] = None,
+        eval_data: Optional[str] = None,
+    ):
+        """Describe a dataset without loading it: subsets, entry count, splits.
+
+        Drives the Subset dropdown and the coverage estimate on the Configuration
+        page. Hub lookups happen off the event loop, and a failure is reported in
+        the payload rather than as an HTTP error — the UI treats "couldn't ask"
+        as "no extra information", never as a blocked configuration.
+
+        The eval_* parameters carry the live (possibly unsaved) form values, so
+        the holdout preview reflects what the user is editing rather than what
+        was last saved.
+        """
+        from .data.loader import describe_source
+
+        if not source.strip():
+            return {"kind": None, "rows": None, "subsets": [], "subset_required": False,
+                    "splits": {}, "error": None}
+
+        info = await asyncio.to_thread(describe_source, source.strip(), subset.strip(), split)
+
+        # Add the resolved split so the UI shows the same train/validation counts
+        # the fine-tune will actually use — including the cap that applies when
+        # the requested validation set would starve training.
+        settings = load_settings(config_path)
+        info["eval_samples"] = int(eval_samples if eval_samples is not None
+                                   else (settings.get("eval_samples", 5) or 5))
+        info["validation_rows"] = (max(0, int(validation_rows))
+                                   if validation_rows is not None
+                                   else _validation_rows(settings))
+        info["has_eval_data"] = bool(eval_data.strip()) if eval_data is not None \
+            else bool(_text(settings, "eval_data"))
+        if info.get("rows"):
+            from .data.loader import MAX_HOLDOUT_FRACTION
+            wanted = max(info["validation_rows"], info["eval_samples"])
+            capped = max(1, int(info["rows"] * MAX_HOLDOUT_FRACTION))
+            n = min(wanted, capped)
+            info["holdout_rows"] = 0 if info["has_eval_data"] else n
+            info["holdout_note"] = ("" if info["has_eval_data"] or n >= wanted else
+                                    f"capped at {n:,} — {wanted:,} validation rows would "
+                                    f"leave too little to train on")
+            info["train_rows"] = info["rows"] - info["holdout_rows"]
+        return info
+
+    @app.get("/api/search-space")
+    async def search_space():
+        """The search space's batch dimensions, so the UI can estimate coverage
+        without hardcoding (and drifting from) the values in params.py."""
+        from .params import BATCH_SIZES, GRADIENT_ACCUMULATION
+        return {"batch_sizes": list(BATCH_SIZES),
+                "gradient_accumulation": list(GRADIENT_ACCUMULATION)}
+
     @app.post("/api/upload")
     async def upload_file(file: UploadFile = File(...)):
-        """Upload a data file (.json or .jsonl) to the data directory."""
+        """Upload a dataset file to the data directory."""
+        from .data.loader import is_supported_data_file, UPLOAD_EXTENSIONS
+
         safe_name = Path(file.filename).name  # strip any path components
-        if not safe_name.lower().endswith((".json", ".jsonl")):
-            raise HTTPException(400, "Only .json and .jsonl files are supported")
+        if not is_supported_data_file(safe_name):
+            raise HTTPException(
+                400,
+                "Unsupported file type. Supported: " + ", ".join(UPLOAD_EXTENSIONS),
+            )
         data_dir = Path("data")
         data_dir.mkdir(parents=True, exist_ok=True)
         content = await file.read()
@@ -376,11 +605,17 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
 
         settings = load_settings(config_path)
 
+        missing = _missing_required_setting(settings)
+        if missing:
+            raise HTTPException(400, f"{missing} is required — set it on the Settings page.")
+
         # Pre-flight: verify train_data exists if it looks like a local file path
-        # (has a .json/.jsonl extension). HuggingFace dataset names like
+        # (carries a known dataset extension). HuggingFace dataset names like
         # "owner/dataset-name" pass through and are resolved by the data loader.
+        from .data.loader import is_supported_data_file
+
         train_data = settings.get("train_data", "")
-        if train_data and Path(train_data).suffix.lower() in {".json", ".jsonl"}:
+        if train_data and is_supported_data_file(train_data):
             p = Path(train_data)
             if not p.exists():
                 raise HTTPException(
@@ -477,14 +712,14 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
         eval_model    = _pick(body.eval_model, "eval_model", "anthropic/claude-3-haiku")
         train_data    = _pick(body.train_data, "train_data", "")
         # For the API key, an explicit form value wins; otherwise fall back to
-        # saved settings, then the environment.
-        api_key  = _pick(body.eval_api_key, "eval_api_key", "") or os.environ.get("OPENAI_API_KEY", "")
-        api_base = _pick(body.eval_api_base, "eval_api_base", "") or os.environ.get("OPENAI_BASE_URL", "")
-
-        client_kwargs: dict = {"api_key": api_key or "dummy"}
-        if api_base:
-            client_kwargs["base_url"] = api_base
-        client = OpenAI(**client_kwargs)
+        # saved settings, then the environment — through the same resolver the
+        # CLI uses, so this path can't drift from it again.
+        from .eval import resolve_judge_credentials
+        api_key, api_base, _ = resolve_judge_credentials(
+            _pick(body.eval_api_key, "eval_api_key", ""),
+            _pick(body.eval_api_base, "eval_api_base", ""),
+        )
+        client = OpenAI(api_key=api_key or "dummy", base_url=api_base)
 
         try:
             raw = await asyncio.to_thread(
@@ -525,13 +760,16 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
         # Immediately flip state.json to "stopping" so the dashboard reflects it
         # without waiting for the subprocess to finish its current run.
         state_file = runs_path / training_process["session_id"] / "state.json"
-        if state_file.exists():
-            with open(state_file) as f:
-                state = json.load(f)
-            state["status"] = "stopping"
-            state["updated_at"] = datetime.now().isoformat()
-            with open(state_file, "w") as f:
-                json.dump(state, f, indent=2)
+        try:
+            if state_file.exists():
+                with open(state_file) as f:
+                    state = json.load(f)
+                state["status"] = "stopping"
+                state["updated_at"] = datetime.now().isoformat()
+                with open(state_file, "w") as f:
+                    json.dump(state, f, indent=2)
+        except (json.JSONDecodeError, ValueError):
+            pass  # caught the logger mid-write — the stop.flag above already did the job
 
         return {"status": "stopping", "session_id": training_process["session_id"]}
 
@@ -550,10 +788,10 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
     @app.get("/api/sessions/{session_id}/log")
     async def get_session_log(session_id: str, lines: int = 100):
         """Return the last N lines of the training log for a session."""
-        log_path = runs_path / session_id / "training.log"
+        log_path = _safe_child_dir(runs_path, session_id) / "training.log"
         if not log_path.exists():
             return {"lines": [], "exists": False}
-        with open(log_path, errors="replace") as f:
+        with open(log_path, encoding="utf-8", errors="replace") as f:
             all_lines = f.readlines()
         tail = [l.rstrip() for l in all_lines[-lines:]]
         return {"lines": tail, "exists": True, "total": len(all_lines)}
@@ -561,7 +799,7 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
     @app.get("/api/sessions/{session_id}/export/json")
     async def export_json(session_id: str):
         """Export best config as JSON."""
-        session_dir = runs_path / session_id
+        session_dir = _safe_child_dir(runs_path, session_id)
         if not session_dir.exists():
             raise HTTPException(404, "Session not found")
         
@@ -582,7 +820,7 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
     @app.get("/api/sessions/{session_id}/export/csv")
     async def export_csv(session_id: str):
         """Export all runs as CSV."""
-        session_dir = runs_path / session_id
+        session_dir = _safe_child_dir(runs_path, session_id)
         if not session_dir.exists():
             raise HTTPException(404, "Session not found")
         
@@ -654,7 +892,7 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
         log_path = Path(output_dir) / "finetune.log"
         if not log_path.exists():
             return {"lines": [], "exists": False}
-        with open(log_path, errors="replace") as f:
+        with open(log_path, encoding="utf-8", errors="replace") as f:
             raw = f.read()
         # Strip ANSI escape sequences and tqdm carriage-return rewrites.
         # For lines that overwrite themselves (\r), keep only the final segment.
@@ -674,8 +912,23 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
     async def get_finetune_status():
         """Return current fine-tune process status plus live state.json if available."""
         result = dict(finetune_process)
-        if finetune_process["output_dir"]:
-            state_file = Path(finetune_process["output_dir"]) / "state.json"
+        output_dir = finetune_process["output_dir"]
+        if not output_dir:
+            # In-memory state is gone (e.g. server restart) — fall back to the
+            # newest fine-tune directory on disk so the page isn't just empty.
+            finetuned_path = Path("finetuned")
+            if finetuned_path.exists():
+                candidates = sorted(
+                    (d for d in finetuned_path.iterdir()
+                     if d.is_dir() and (d / "state.json").exists()),
+                    key=lambda d: d.name, reverse=True,
+                )
+                if candidates:
+                    output_dir = str(candidates[0])
+                    result["output_dir"] = output_dir
+                    result["running"] = False
+        if output_dir:
+            state_file = Path(output_dir) / "state.json"
             if state_file.exists():
                 try:
                     with open(state_file) as f:
@@ -695,6 +948,11 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
             raise HTTPException(404, "No best config found — complete a hyperparameter search first.")
 
         settings          = load_settings(config_path)
+
+        missing = _missing_required_setting(settings)
+        if missing:
+            raise HTTPException(400, f"{missing} is required — set it on the Settings page.")
+
         min_score         = float(settings.get("min_finetune_score", 0.0))
         force             = bool(data.get("force", False))
 
@@ -723,7 +981,8 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
                     "min_score": min_score,
                 }
 
-        epochs            = int(settings.get("finetune_epochs"))
+        epochs            = _finetune_epochs(settings)
+        max_steps         = _finetune_max_steps(settings)
         gguf_export       = bool(settings.get("gguf_export", False))
         gguf_quant_levels = settings.get("gguf_quant_levels", [])
         hf_upload         = bool(settings.get("hf_upload", True))
@@ -735,6 +994,7 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
         background_tasks.add_task(
             run_finetune_task, settings, str(best_file), epochs, output_dir, finetune_process,
             gguf_export=gguf_export, gguf_quant_levels=gguf_quant_levels, hf_upload=hf_upload,
+            max_steps=max_steps,
         )
         return {"status": "started", "output_dir": output_dir}
 
@@ -815,7 +1075,11 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
             for session_dir in sorted(runs_path.iterdir(), reverse=True):
                 if not session_dir.is_dir():
                     continue
-                if not re.match(r"^\d{8}_\d{6}", session_dir.name):
+                # Any directory holding a session belongs here, including the
+                # custom --session-id names a timestamp pattern would exclude —
+                # otherwise a stray session can't be found or cleaned up.
+                if not (session_dir / "state.json").exists() \
+                        and not re.match(r"^\d{8}_\d{6}", session_dir.name):
                     continue
                 size = sum(f.stat().st_size for f in session_dir.rglob("*") if f.is_file())
                 state = {}
@@ -850,10 +1114,10 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
     @app.delete("/api/storage/runs/{session_id}")
     async def delete_run_session(session_id: str):
         """Delete a hyperparameter search session directory."""
-        import re, shutil
-        if not re.match(r"^\d{8}_\d{6}", session_id):
-            raise HTTPException(400, "Invalid session ID")
-        session_dir = runs_path / session_id
+        import shutil
+        # Accepts custom --session-id names as well as timestamps; the guard is
+        # containment (no traversal), not a naming convention.
+        session_dir = _safe_child_dir(runs_path, session_id)
         if not session_dir.exists():
             raise HTTPException(404, "Session not found")
         if training_process.get("session_id") == session_id:
@@ -909,11 +1173,26 @@ async def run_training(settings: dict, session_id: str, runs_path: Path, trainin
             "--early-stop-runs", str(int(settings.get("early_stop_runs", 12))),
             "--early-stop-hours", str(float(settings.get("early_stop_hours", 1.0))),
             "--session-id", session_id,
+            # Without this the child writes its run data to the default "runs"
+            # directory while the server reads the one it was started with, so a
+            # server run with --runs-dir shows an empty, permanently "interrupted"
+            # session. Identical paths in the default setup, which hid it.
+            "--output", str(runs_path),
             "--no-web",
         ]
-        # Only pass --eval-data if a path is configured; omitting it triggers auto-split
-        if settings.get("eval_data", "").strip():
-            cmd.extend(["--eval-data", settings["eval_data"].strip()])
+        # Only pass --eval-data if a path is configured; omitting it holds out
+        # part of the training data instead
+        if _text(settings, "eval_data"):
+            cmd.extend(["--eval-data", _text(settings, "eval_data")])
+        if _text(settings, "train_subset"):
+            cmd.extend(["--train-subset", _text(settings, "train_subset")])
+        if _text(settings, "eval_subset"):
+            cmd.extend(["--eval-subset", _text(settings, "eval_subset")])
+        # Deliberately NOT passing --eval-split-percent: that share is the
+        # fine-tune's validation set. A search run is a short probe with no
+        # validation curve to draw, so holding back thousands of rows from every
+        # run would cost training data for nothing. The search holds out only the
+        # handful of rows its judge scores.
         # Training engine + speed/VRAM tradeoffs
         if settings.get("engine") in ("peft", "unsloth"):
             cmd.extend(["--engine", settings["engine"]])
@@ -923,13 +1202,7 @@ async def run_training(settings: dict, session_id: str, runs_path: Path, trainin
         if settings.get("_custom_criterion_path"):
             cmd.extend(["--custom-criterion", settings["_custom_criterion_path"]])
 
-        proc_env = {**os.environ}
-        if settings.get("hf_token"):
-            proc_env["HF_TOKEN"] = settings["hf_token"]
-        if settings.get("eval_api_key"):
-            proc_env["OPENAI_API_KEY"] = settings["eval_api_key"]
-        if settings.get("eval_api_base"):
-            proc_env["OPENAI_BASE_URL"] = settings["eval_api_base"]
+        proc_env = _subprocess_env(settings)
 
         # Redirect output to a log file — using PIPE + wait() deadlocks when the
         # buffer fills up during long training runs.
@@ -937,7 +1210,7 @@ async def run_training(settings: dict, session_id: str, runs_path: Path, trainin
         session_dir.mkdir(parents=True, exist_ok=True)
         log_path = session_dir / "training.log"
 
-        with open(log_path, "w") as log_f:
+        with open(log_path, "w", encoding="utf-8", errors="replace") as log_f:
             process = await asyncio.create_subprocess_exec(
                 *cmd,
                 env=proc_env,
@@ -963,27 +1236,41 @@ async def run_training(settings: dict, session_id: str, runs_path: Path, trainin
                 pass
 
             if not was_manually_stopped and settings.get("auto_finetune") and not finetune_process["running"]:
-                # Auto-finetune enabled and search completed naturally — kick off fine-tune
-                best_score      = _st.get("best_score", 0.0) if '_st' in dir() else 0.0
-                min_score       = float(settings.get("min_finetune_score", 0.0))
-                best_file       = runs_path / "best_config.json"
-                if min_score > 0 and best_score < min_score:
-                    print(f"[web] Auto fine-tune skipped: best score {best_score:.1f} "
-                          f"is below minimum {min_score:.1f}")
-                elif best_file.exists():
-                    epochs      = int(settings.get("finetune_epochs"))
-                    output_dir  = f"finetuned/{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-                    gguf_levels = settings.get("gguf_quant_levels", [])
-                    finetune_process["running"]    = True
-                    finetune_process["output_dir"] = output_dir
-                    asyncio.create_task(
-                        run_finetune_task(
-                            settings, str(best_file), epochs, output_dir, finetune_process,
-                            gguf_export=settings.get("gguf_export", False),
-                            gguf_quant_levels=gguf_levels,
-                            hf_upload=bool(settings.get("hf_upload", True)),
+                # Auto-finetune enabled and search completed naturally — kick off fine-tune.
+                # Read the score straight from best_config.json — the file that gates
+                # (and feeds) the fine-tune below — rather than state.json, which may be
+                # missing, mid-write, or unparseable at this exact moment.
+                best_file = runs_path / "best_config.json"
+                if best_file.exists():
+                    best_score = None
+                    try:
+                        with open(best_file) as _bf:
+                            best_score = json.load(_bf).get("score")
+                    except Exception as e:
+                        print(f"[web] Could not read best score from {best_file}: {e}")
+
+                    min_score = float(settings.get("min_finetune_score", 0.0))
+                    if min_score > 0 and best_score is not None and best_score < min_score:
+                        print(f"[web] Auto fine-tune skipped: best score {best_score:.1f} "
+                              f"is below minimum {min_score:.1f}")
+                    else:
+                        if min_score > 0 and best_score is None:
+                            print(f"[web] Auto fine-tune proceeding without a minimum-score "
+                                  f"check: best score could not be read from {best_file}")
+                        epochs      = _finetune_epochs(settings)
+                        output_dir  = f"finetuned/{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+                        gguf_levels = settings.get("gguf_quant_levels", [])
+                        finetune_process["running"]    = True
+                        finetune_process["output_dir"] = output_dir
+                        asyncio.create_task(
+                            run_finetune_task(
+                                settings, str(best_file), epochs, output_dir, finetune_process,
+                                gguf_export=settings.get("gguf_export", False),
+                                gguf_quant_levels=gguf_levels,
+                                hf_upload=bool(settings.get("hf_upload", True)),
+                                max_steps=_finetune_max_steps(settings),
+                            )
                         )
-                    )
         
     finally:
         training_process["running"] = False
@@ -1017,7 +1304,7 @@ def _cleanup_old_merges(max_merges: int) -> None:
 async def run_finetune_task(
     settings: dict, best_config_path: str, epochs: int, output_dir: str,
     finetune_process: dict, gguf_export: bool = False, gguf_quant_levels: list = None,
-    hf_upload: bool = True,
+    hf_upload: bool = True, max_steps: int = 0,
 ):
     """Run full fine-tuning in the background."""
     import sys
@@ -1029,6 +1316,7 @@ async def run_finetune_task(
             "--train-data",   settings["train_data"],
             "--best-config",  best_config_path,
             "--epochs",       str(epochs),
+            "--max-steps",    str(int(max_steps or 0)),
             "--output-dir",   output_dir,
             "--eval-samples", str(int(settings.get("eval_samples", 5))),
         ]
@@ -1050,17 +1338,26 @@ async def run_finetune_task(
             cmd.extend(["--gguf-quant-levels", ",".join(gguf_quant_levels)])
         if not hf_upload:
             cmd.append("--no-hf-upload")
-        if settings.get("eval_data", "").strip():
-            cmd.extend(["--eval-data", settings["eval_data"].strip()])
+        if _text(settings, "eval_data"):
+            cmd.extend(["--eval-data", _text(settings, "eval_data")])
+        if _text(settings, "train_subset"):
+            cmd.extend(["--train-subset", _text(settings, "train_subset")])
+        if _text(settings, "eval_subset"):
+            cmd.extend(["--eval-subset", _text(settings, "eval_subset")])
+        # The validation set belongs to this phase: it drives validation loss,
+        # overfitting detection and early stopping.
+        cmd.extend(["--validation-rows", str(_validation_rows(settings))])
+        if not settings.get("finetune_early_stop", True):
+            cmd.append("--no-early-stop")
+        cmd.extend(["--early-stop-patience",
+                    str(max(1, int(settings.get("finetune_early_stop_patience", 3) or 3)))])
 
-        proc_env = {**os.environ}
-        if settings.get("hf_token"):
-            proc_env["HF_TOKEN"] = settings["hf_token"]
+        proc_env = _subprocess_env(settings)
 
         Path(output_dir).mkdir(parents=True, exist_ok=True)
         log_path = Path(output_dir) / "finetune.log"
 
-        with open(log_path, "w") as log_f:
+        with open(log_path, "w", encoding="utf-8", errors="replace") as log_f:
             process = await asyncio.create_subprocess_exec(
                 *cmd, env=proc_env, stdout=log_f, stderr=log_f,
             )

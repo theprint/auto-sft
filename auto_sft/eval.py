@@ -6,7 +6,188 @@ import time
 import random
 from dataclasses import dataclass
 from typing import Optional
-from openai import OpenAI, RateLimitError
+from openai import (
+    OpenAI,
+    APIConnectionError,
+    APITimeoutError,
+    AuthenticationError,
+    InternalServerError,
+    NotFoundError,
+    PermissionDeniedError,
+    RateLimitError,
+)
+
+
+# ── Judge credentials ─────────────────────────────────────────────────────────
+
+# Checked in order. The AUTO_SFT_* names are what the README and .env.example
+# document; the OPENAI_* names are the OpenAI SDK's own convention and stay
+# supported so an existing environment keeps working. Every entry point resolves
+# through here — a second, divergent lookup is what made CLI runs score 0.0
+# while web runs worked.
+JUDGE_KEY_ENV_VARS  = ("AUTO_SFT_EVAL_API_KEY", "OPENAI_API_KEY")
+JUDGE_BASE_ENV_VARS = ("AUTO_SFT_EVAL_API_BASE", "OPENAI_BASE_URL")
+
+DEFAULT_JUDGE_BASE = "https://api.openai.com/v1"
+
+
+def mask_secret(value: Optional[str]) -> str:
+    """A key rendered safe to print: enough to identify, too little to use."""
+    value = (value or "").strip()
+    if not value:
+        return "(none)"
+    # ASCII on purpose: this string gets printed when something is already
+    # broken, sometimes on a console that can't encode anything fancier.
+    if len(value) <= 10:
+        return value[:2] + "..."
+    return f"{value[:6]}...{value[-4:]}"
+
+
+def resolve_judge_credentials(
+    api_key: Optional[str] = None, api_base: Optional[str] = None,
+) -> tuple[str, str, str]:
+    """Settle the judge endpoint from explicit values, then the environment.
+
+    Returns (api_key, api_base, source) where `source` names where the key came
+    from, so a run can log which credential it is actually using.
+    """
+    key = (api_key or "").strip()
+    source = "explicit (--eval-api-key / settings)"
+    if not key:
+        for var in JUDGE_KEY_ENV_VARS:
+            value = os.environ.get(var, "").strip()
+            if value:
+                key, source = value, f"${var}"
+                break
+        else:
+            source = "none found"
+
+    base = (api_base or "").strip()
+    if not base:
+        for var in JUDGE_BASE_ENV_VARS:
+            value = os.environ.get(var, "").strip()
+            if value:
+                base = value
+                break
+        else:
+            base = DEFAULT_JUDGE_BASE
+
+    return key, base, source
+
+
+# ── Judge failures ────────────────────────────────────────────────────────────
+
+class JudgeError(Exception):
+    """Base class for judge problems worth distinguishing from a low score."""
+
+
+class JudgeAuthError(JudgeError):
+    """Credentials or endpoint are wrong — every later call will fail too.
+
+    Raised rather than scored 0.0: a whole session of zeroes looks like a bad
+    model, when in fact nothing was ever evaluated.
+    """
+
+
+class JudgeEmptyReply(JudgeError):
+    """The judge kept returning nothing usable after retries."""
+
+
+# Failures that a later attempt might not hit: rate limits, dropped connections,
+# timeouts, provider-side 5xx. Worth waiting out.
+_TRANSIENT_ERRORS = (RateLimitError, APIConnectionError, APITimeoutError, InternalServerError)
+# Failures no amount of retrying fixes: bad key, no access, wrong model name.
+_FATAL_ERRORS = (AuthenticationError, PermissionDeniedError, NotFoundError)
+
+# A "thinking" model can spend its whole budget before emitting a visible answer.
+# Retrying identically would burn the same budget, so the retry gets more room.
+_MAX_TOKEN_CEILING = 16384
+
+
+def chat_with_retries(
+    client: OpenAI,
+    *,
+    model: str,
+    messages: list,
+    max_tokens: int,
+    temperature: float = 0.0,
+    timeout: int = 300,
+    attempts: int = 4,
+    base_delay: float = 2.0,
+    label: str = "judge",
+) -> str:
+    """One judge call, retried through the failures that are worth retrying.
+
+    Returns the reply text. Raises JudgeAuthError for credential/access problems
+    (fatal, and never worth 100 more attempts) and JudgeEmptyReply when the
+    endpoint answered but never with usable content.
+
+    Empty replies are treated as retryable because they usually aren't the
+    model's opinion: a dropped completion, a provider hiccup, or a reasoning
+    model that hit its token ceiling mid-thought. The last case is detectable
+    (finish_reason == "length"), so that retry gets a larger budget instead of
+    the same one.
+    """
+    tokens = max(1, int(max_tokens))
+    last_reason = "unknown"
+
+    for attempt in range(attempts):
+        last_call = attempt == attempts - 1
+        try:
+            response = client.chat.completions.create(
+                model=model,
+                messages=messages,
+                max_tokens=tokens,
+                temperature=temperature,
+                timeout=timeout,
+            )
+        except _FATAL_ERRORS as e:
+            raise JudgeAuthError(
+                f"{label} endpoint rejected the request: {e}. "
+                f"Check the API key, base URL, and model name."
+            ) from e
+        except _TRANSIENT_ERRORS as e:
+            if last_call:
+                raise JudgeEmptyReply(
+                    f"{label} unreachable after {attempts} attempts: {e}") from e
+            wait = base_delay * (2 ** attempt)
+            print(f"[eval] {label} call failed ({type(e).__name__}), retrying in "
+                  f"{wait:.0f}s (attempt {attempt + 1}/{attempts})")
+            time.sleep(wait)
+            continue
+
+        # A response object with no choices at all is an error payload wearing a
+        # success costume — some gateways do this on overload.
+        choices = getattr(response, "choices", None)
+        if not choices:
+            last_reason = "no choices in response"
+            content = None
+        else:
+            content = choices[0].message.content
+            last_reason = getattr(choices[0], "finish_reason", None) or "unknown"
+
+        if content and content.strip():
+            return content.strip()
+
+        if last_call:
+            break
+
+        if last_reason == "length" and tokens < _MAX_TOKEN_CEILING:
+            # Out of room, not out of ideas — give it more and go again now.
+            tokens = min(_MAX_TOKEN_CEILING, tokens * 2)
+            print(f"[eval] {label} reply was empty (hit the token limit) — "
+                  f"retrying with max_tokens={tokens}")
+            continue
+
+        wait = base_delay * (2 ** attempt)
+        print(f"[eval] {label} returned an empty reply (finish_reason={last_reason}), "
+              f"retrying in {wait:.0f}s (attempt {attempt + 1}/{attempts})")
+        time.sleep(wait)
+
+    raise JudgeEmptyReply(
+        f"{label} returned no usable content after {attempts} attempts "
+        f"(last finish_reason={last_reason})"
+    )
 
 
 # ── Adaptive criterion generation ─────────────────────────────────────────────
@@ -172,22 +353,22 @@ def generate_adaptive_criterion(
     )
 
     try:
-        response = client.chat.completions.create(
+        rubric = chat_with_retries(
+            client,
             model=model,
             messages=[{"role": "user", "content": meta_prompt}],
             max_tokens=4096,
             temperature=0.3,
             timeout=timeout,
+            label="rubric generator",
         )
+    except JudgeAuthError:
+        raise
+    except JudgeEmptyReply as e:
+        raise RubricGenerationError(str(e)) from e
     except Exception as e:
         raise RubricGenerationError(f"Judge API call failed: {e}") from e
 
-    content = response.choices[0].message.content
-    if not content or not content.strip():
-        finish = response.choices[0].finish_reason
-        raise RubricGenerationError(f"Judge returned an empty response (finish_reason={finish})")
-
-    rubric = content.strip()
     # Reasoning models (e.g. local "thinking" models) leave their chain-of-thought
     # inline in .content rather than a separate field — strip it so it doesn't get
     # baked into every future judge call that reuses this rubric as its prompt.
@@ -320,10 +501,13 @@ class Evaluator:
 
     def __init__(self, config: EvalConfig):
         self.config = config
-        self.client = OpenAI(
-            base_url=config.base_url,
-            api_key=config.api_key or os.environ.get("OPENAI_API_KEY", "sk-dummy"),
-        )
+        # A local judge (LM Studio, Ollama, vLLM) needs no real key but the SDK
+        # insists on a non-empty one, hence the dummy.
+        key, base, self.key_source = resolve_judge_credentials(
+            config.api_key, config.base_url)
+        self.api_key = key
+        self.base_url = base
+        self.client = OpenAI(base_url=base, api_key=key or "sk-dummy")
 
         # Get criteria prompt
         if config.criteria in DEFAULT_CRITERIA:
@@ -332,10 +516,49 @@ class Evaluator:
             # Custom criteria passed directly
             self.criteria_prompt = config.criteria
 
+    def describe_endpoint(self) -> str:
+        """One line naming where scoring requests go and which key they carry."""
+        return (f"{self.config.model} at {self.base_url} "
+                f"(key {mask_secret(self.api_key)} from {self.key_source})")
+
+    def preflight(self) -> None:
+        """Make one tiny call so a broken judge fails now, not 50 runs from now.
+
+        Raises JudgeAuthError on credential/access problems. Anything else
+        (empty reply, transient error that outlasted its retries) is reported as
+        a warning and allowed through: a flaky endpoint can still produce a
+        usable session, and score_batch already tolerates individual failures.
+        """
+        try:
+            chat_with_retries(
+                self.client,
+                model=self.config.model,
+                messages=[{"role": "user",
+                           "content": "Reply with only the number 7, nothing else."}],
+                max_tokens=16,
+                temperature=0.0,
+                timeout=min(60, self.config.timeout),
+                attempts=2,
+                base_delay=1.0,
+                label="judge preflight",
+            )
+            print(f"[eval] Judge reachable: {self.describe_endpoint()}")
+        except JudgeAuthError:
+            raise
+        except Exception as e:
+            print(f"[eval] WARNING: judge preflight did not return a usable reply: {e}")
+            print(f"[eval] Continuing anyway — {self.describe_endpoint()}")
+
     def score_single(self, user_input: str, model_response: str) -> tuple[float, str]:
         """
         Score a single input/response pair.
         Returns (score, raw_response).
+
+        A sample that can't be scored comes back as 0.0 with the reason in place
+        of the judge's text — one bad sample shouldn't cost a whole run, and
+        score_batch already averages over the samples that did come back.
+        Credential failures are the exception: they raise, because they mean
+        nothing in this session will ever be scored.
         """
         # Truncate long responses — the judge only needs enough to score, not the full text
         truncated_response = model_response[:1000] + " [...]" if len(model_response) > 1000 else model_response
@@ -343,37 +566,26 @@ class Evaluator:
                   .replace('{input}', user_input)
                   .replace('{response}', truncated_response))
 
-        max_retries = 4
-        delay = 2.0
-        for attempt in range(max_retries):
-            try:
-                response = self.client.chat.completions.create(
-                    model=self.config.model,
-                    messages=[{"role": "user", "content": prompt}],
-                    max_tokens=4096,
-                    temperature=0.0,
-                    timeout=self.config.timeout,
-                )
+        try:
+            raw = chat_with_retries(
+                self.client,
+                model=self.config.model,
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=4096,
+                temperature=0.0,
+                timeout=self.config.timeout,
+                label="judge",
+            )
+        except JudgeAuthError:
+            raise
+        except JudgeEmptyReply as e:
+            print(f"[eval] {e}")
+            return 0.0, str(e)
+        except Exception as e:
+            print(f"[eval] Error scoring: {e}")
+            return 0.0, str(e)
 
-                content = response.choices[0].message.content
-                if content is None:
-                    finish = response.choices[0].finish_reason
-                    return 0.0, f"No content in judge response (finish_reason={finish})"
-                raw = content.strip()
-                score = self._parse_score(raw)
-                return score, raw
-
-            except RateLimitError as e:
-                if attempt < max_retries - 1:
-                    wait = delay * (2 ** attempt)
-                    print(f"[eval] Rate limit hit, retrying in {wait:.0f}s (attempt {attempt + 1}/{max_retries})")
-                    time.sleep(wait)
-                else:
-                    print(f"[eval] Rate limit exceeded after {max_retries} attempts")
-                    return 0.0, str(e)
-            except Exception as e:
-                print(f"[eval] Error scoring: {e}")
-                return 0.0, str(e)
+        return self._parse_score(raw), raw
 
     def score_batch(
         self,
@@ -439,25 +651,19 @@ class Evaluator:
         return 0.0
 
 
-def load_eval_samples(data_path: str, num_samples: int = 10) -> list[tuple[str, str]]:
+def load_eval_samples(
+    data_path: str, num_samples: int = 10, subset: Optional[str] = None,
+) -> list[tuple[str, str]]:
     """
-    Load evaluation samples from a local file (.jsonl or .json) or HF dataset.
+    Load evaluation samples from a local dataset file or HF dataset.
+    `subset` selects a Hugging Face subset/config; ignored for local files.
     Returns list of (input, expected_output) tuples.
+
+    Samples are spread evenly across the file rather than taken off the front,
+    so a dataset grouped by topic or difficulty doesn't get judged on one slice
+    of itself.
     """
-    from .data.loader import load_training_data
+    from .data.loader import load_training_data, pick_spread, to_prompt_pairs
 
-    dataset = load_training_data(data_path)
-
-    samples = []
-    for entry in dataset:
-        instruction = entry.get("instruction", "")
-        inp = entry.get("input", "")
-        output = entry.get("output", "")
-
-        full_input = f"{instruction}\n{inp}".strip() if inp else instruction
-        samples.append((full_input, output))
-
-        if len(samples) >= num_samples:
-            break
-
-    return samples
+    dataset = load_training_data(data_path, subset=subset)
+    return to_prompt_pairs(pick_spread(list(dataset), num_samples))

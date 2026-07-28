@@ -120,14 +120,36 @@ class RunLogger:
             "criterion_category": self.criterion_category,
             "configured_category": self.configured_category,
         }
-        with open(self.state_file, "w") as f:
+        with open(self.state_file, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2)
 
     @staticmethod
-    def _min_sample_score(result: RunResult) -> float:
+    def _valid_sample_scores(result: RunResult) -> List[float]:
+        """Per-sample scores that actually came back from the judge.
+
+        A 0.0 means the request failed or the reply was unparseable — never a
+        real rating — and the run average already excludes those, so the
+        tie-breakers must too or a single timeout would look like a huge spread.
+        """
+        if not result.score_details:
+            return []
+        return [s for s, _ in result.score_details if s >= 1.0]
+
+    @classmethod
+    def _min_sample_score(cls, result: RunResult) -> float:
         """Worst-case individual sample score for a run (0.0 if none)."""
-        scores = [s for s, _ in result.score_details] if result.score_details else []
+        scores = cls._valid_sample_scores(result)
         return min(scores) if scores else 0.0
+
+    @classmethod
+    def _score_spread(cls, result: RunResult) -> float:
+        """Best-to-worst gap across a run's sample scores (0.0 if <2 samples).
+
+        A small spread means the config scored consistently rather than being
+        carried by one lucky sample.
+        """
+        scores = cls._valid_sample_scores(result)
+        return (max(scores) - min(scores)) if len(scores) >= 2 else 0.0
 
     @staticmethod
     def _config_cost(result: RunResult) -> float:
@@ -148,11 +170,13 @@ class RunLogger:
         (no extra API cost) so a config that merely *equals* the leader can still
         win on a more meaningful signal:
           1. average score — higher wins
-          2. worst-case sample score — higher wins (rewards consistency over a
-             single lucky sample)
-          3. config parsimony — cheaper adapter wins (equal quality for less
+          2. sample spread — smaller wins (an equal average earned consistently
+             beats one propped up by a single outlier sample)
+          3. worst-case sample score — higher wins (same idea, different angle:
+             separates runs whose spread happens to match)
+          4. config parsimony — cheaper adapter wins (equal quality for less
              compute generalises better and trains faster)
-          4. otherwise the incumbent keeps the title (first to reach the score)
+          5. otherwise the incumbent keeps the title (first to reach the score)
         """
         # A zero average means every judge call failed — never a winner.
         if result.score <= 0.0:
@@ -163,6 +187,9 @@ class RunLogger:
         if result.score != current.score:
             return result.score > current.score
         # Tie on average — break it.
+        new_spread, cur_spread = self._score_spread(result), self._score_spread(current)
+        if new_spread != cur_spread:
+            return new_spread < cur_spread
         new_min, cur_min = self._min_sample_score(result), self._min_sample_score(current)
         if new_min != cur_min:
             return new_min > cur_min
@@ -171,25 +198,39 @@ class RunLogger:
             return new_cost < cur_cost
         return False  # fully tied — incumbent keeps the title
 
+    @classmethod
+    def _tie_break_reason(cls, winner: RunResult, loser: RunResult) -> str:
+        """Which tie-breaker decided it — mirrors the order in _is_new_best."""
+        w_spread, l_spread = cls._score_spread(winner), cls._score_spread(loser)
+        if w_spread != l_spread:
+            return f"tighter sample spread {w_spread:.2f} vs {l_spread:.2f}"
+        w_min, l_min = cls._min_sample_score(winner), cls._min_sample_score(loser)
+        if w_min != l_min:
+            return f"better worst sample {w_min:.2f} vs {l_min:.2f}"
+        return (f"cheaper adapter {cls._config_cost(winner):.0f} vs "
+                f"{cls._config_cost(loser):.0f}")
+
     def log_run(self, result: RunResult) -> None:
         """Log a run result."""
         self.run_count += 1
 
         # Check if this is the new best (with deterministic tie-breaking)
         if self._is_new_best(result):
-            tie = result.score == self.best_score and self.best_result is not None
+            previous = self.best_result
+            tie = previous is not None and result.score == previous.score
             result.is_best = True
             self.best_score = result.score
             self.best_result = result
             if tie:
-                print(f"[log] Run {result.run_id} took the lead on a tie-break (score {result.score:.2f})")
+                print(f"[log] Run {result.run_id} took the lead on a tie-break "
+                      f"(score {result.score:.2f}, {self._tie_break_reason(result, previous)})")
 
             # Update best file
-            with open(self.best_file, "w") as f:
+            with open(self.best_file, "w", encoding="utf-8") as f:
                 json.dump(result.to_dict(), f, indent=2)
 
         # Append to log
-        with open(self.log_file, "a") as f:
+        with open(self.log_file, "a", encoding="utf-8") as f:
             f.write(json.dumps(result.to_dict()) + "\n")
 
         # Update state
@@ -211,7 +252,7 @@ class RunLogger:
         """Load all runs for web UI."""
         runs = []
         if self.log_file.exists():
-            with open(self.log_file, "r") as f:
+            with open(self.log_file, "r", encoding="utf-8") as f:
                 for line in f:
                     if line.strip():
                         runs.append(json.loads(line))
@@ -231,7 +272,7 @@ class RunLogger:
             "exported_at": datetime.now().isoformat(),
         }
 
-        with open(output_path, "w") as f:
+        with open(output_path, "w", encoding="utf-8") as f:
             json.dump(export, f, indent=2)
 
         print(f"[log] Exported best config to {output_path}")
@@ -240,22 +281,38 @@ class RunLogger:
         """Mark session as naturally complete (all runs finished or limits reached)."""
         state = {}
         if self.state_file.exists():
-            with open(self.state_file, "r") as f:
+            with open(self.state_file, "r", encoding="utf-8") as f:
                 state = json.load(f)
         state["status"] = "complete"
         state["completed_at"] = datetime.now().isoformat()
-        with open(self.state_file, "w") as f:
+        with open(self.state_file, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2)
+
+    def mark_error(self, message: str) -> None:
+        """Mark session as failed before/while running (e.g. an unusable judge).
+
+        Without this a session that dies during setup keeps `status: running`
+        forever and shows up in the UI as a ghost until it gets reconciled.
+        """
+        state = {}
+        if self.state_file.exists():
+            with open(self.state_file, "r", encoding="utf-8") as f:
+                state = json.load(f)
+        state["status"] = "error"
+        state["error"] = message
+        state["completed_at"] = datetime.now().isoformat()
+        with open(self.state_file, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2)
 
     def mark_stopped(self) -> None:
         """Mark session as manually stopped by the user."""
         state = {}
         if self.state_file.exists():
-            with open(self.state_file, "r") as f:
+            with open(self.state_file, "r", encoding="utf-8") as f:
                 state = json.load(f)
         state["status"] = "stopped"
         state["completed_at"] = datetime.now().isoformat()
-        with open(self.state_file, "w") as f:
+        with open(self.state_file, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2)
 
     def set_adaptive_criterion(
@@ -282,10 +339,10 @@ class RunLogger:
         """Write LLM analysis text into state.json."""
         state = {}
         if self.state_file.exists():
-            with open(self.state_file, "r") as f:
+            with open(self.state_file, "r", encoding="utf-8") as f:
                 state = json.load(f)
         state["analysis"] = text
-        with open(self.state_file, "w") as f:
+        with open(self.state_file, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2)
 
 
