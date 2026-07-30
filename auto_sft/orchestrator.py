@@ -19,6 +19,8 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from typing import List, Optional
 
+from auto_sft.eval import DEFAULT_JUDGE_MODEL
+
 
 @dataclass
 class PipelineConfig:
@@ -32,6 +34,10 @@ class PipelineConfig:
     max_steps: int = 0  # Fixed steps per run (0 = use run_time_minutes wall-clock budget)
     eval_mode: str = "lm-judge"
     search_strategy: str = "hybrid"
+
+    # Judge model, shared by intent parsing, the dataset builder and the search
+    # loop so one pipeline run doesn't score against three different judges.
+    eval_model: str = DEFAULT_JUDGE_MODEL
 
     # Data / dataset builder
     hf_search_limit: int = 20
@@ -147,7 +153,7 @@ class Orchestrator:
             api_key = os.environ.get("OPENAI_API_KEY") or ""
 
             evaluator = Evaluator(EvalConfig(
-                base_url=api_base, api_key=api_key, model="gpt-4o-mini"))
+                base_url=api_base, api_key=api_key, model=self.config.eval_model))
 
             prompt_text = (
                 f"Analyze this fine-tuning request. Respond with ONLY valid JSON "
@@ -158,7 +164,7 @@ class Orchestrator:
                 f'  "model_size_preference": null\n}}')
 
             resp = evaluator.client.chat.completions.create(
-                model="gpt-4o-mini",
+                model=evaluator.config.model,
                 messages=[{"role": "user", "content": prompt_text}],
                 temperature=0.1, max_tokens=300)
 
@@ -198,6 +204,7 @@ class Orchestrator:
             hf_search_limit=self.config.hf_search_limit,
             data_gen_enabled=self.config.data_gen_enabled,
             data_gen_api_url=self.config.data_gen_api_url,
+            eval_model=self.config.eval_model,
         )
 
         builder = DatasetBuilder(builder_cfg)
@@ -217,6 +224,7 @@ class Orchestrator:
             max_steps=self.config.max_steps,
             max_runs=self.config.max_runs,
             eval_mode=self.config.eval_mode,
+            eval_model=self.config.eval_model,
             output_dir=str(self.session_dir / "training"),
         )
 
@@ -336,6 +344,8 @@ def main():
     parser.add_argument("--max-steps", type=int, default=0,
                         help="Fixed optimizer steps per run (0 = use --run-time wall-clock budget)")
     parser.add_argument("--eval-mode", choices=["lm-judge", "lm-eval"], default="lm-judge")
+    parser.add_argument("--eval-model", default=DEFAULT_JUDGE_MODEL,
+                        help="Judge model for intent parsing, gap analysis and scoring")
     parser.add_argument("--search", choices=["random", "hybrid"], default="hybrid")
     parser.add_argument("--no-data-gen", action="store_true")
     parser.add_argument("--output-dir", default="runs/orchestrated")
@@ -349,6 +359,7 @@ def main():
         run_time_minutes=args.run_time,
         max_steps=args.max_steps,
         eval_mode=args.eval_mode,
+        eval_model=args.eval_model,
         search_strategy=args.search,
         data_gen_enabled=not args.no_data_gen,
         output_dir=args.output_dir,

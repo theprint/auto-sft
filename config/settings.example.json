@@ -18,7 +18,7 @@
   "hf_model_name": "",
   "eval_api_key": "",
   "eval_api_base": "https://openrouter.ai/api/v1",
-  "eval_model": "anthropic/claude-3-haiku",
+  "eval_model": "anthropic/claude-haiku-4.5",
   "eval_samples": 5,
   "early_stop_runs": 12,
   "early_stop_hours": 1.0,

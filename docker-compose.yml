@@ -16,7 +16,6 @@ services:
       - AUTO_SFT_RUNS_DIR=/app/runs
       - AUTO_SFT_EVAL_API_KEY=${AUTO_SFT_EVAL_API_KEY:-}
       - AUTO_SFT_EVAL_API_BASE=${AUTO_SFT_EVAL_API_BASE:-https://openrouter.ai/api/v1}
-      - AUTO_SFT_EVAL_MODEL=${AUTO_SFT_EVAL_MODEL:-anthropic/claude-3-haiku}
       - HF_TOKEN=${HF_TOKEN:-}
       - HUGGING_FACE_HUB_TOKEN=${HF_TOKEN:-}
     

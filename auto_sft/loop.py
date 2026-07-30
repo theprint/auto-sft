@@ -25,7 +25,7 @@ from .eval import (
     Evaluator, EvalConfig, load_eval_samples, generate_adaptive_criterion,
     criterion_category, criterion_matches, CRITERIA_DISPLAY_NAMES,
     JudgeAuthError, JudgeEmptyReply, chat_with_retries,
-    JUDGE_KEY_ENV_VARS, JUDGE_BASE_ENV_VARS,
+    JUDGE_KEY_ENV_VARS, JUDGE_BASE_ENV_VARS, DEFAULT_JUDGE_MODEL,
 )
 from .logger import RunLogger, RunResult, EvalSample, print_run_summary
 from .data.loader import load_training_data
@@ -69,7 +69,7 @@ class LoopConfig:
     eval_config: Optional[EvalConfig] = None
     eval_samples: int = 5
     eval_criteria: str = "conversational"  # Evaluation criteria template
-    eval_model: str = "gpt-4o-mini"  # Model for evaluation
+    eval_model: str = DEFAULT_JUDGE_MODEL  # Model for evaluation
     eval_api_base: Optional[str] = None  # API base URL (defaults to env var)
     eval_api_key: Optional[str] = None  # API key (defaults to env var)
 
@@ -1091,7 +1091,7 @@ def main():
     # Evaluation args
     parser.add_argument("--eval-criteria", default="conversational",
                        help="Evaluation criteria: conversational, helpful, anti_sycophantic, persona, task_accuracy, coherence, or custom prompt")
-    parser.add_argument("--eval-model", default="gpt-4o-mini", help="Model for evaluation")
+    parser.add_argument("--eval-model", default=DEFAULT_JUDGE_MODEL, help="Model for evaluation")
     parser.add_argument("--eval-api-base", default=None, help="Evaluation API base URL (defaults to OPENAI_BASE_URL env var)")
     parser.add_argument("--eval-api-key", default=None, help="Evaluation API key (defaults to OPENAI_API_KEY env var)")
     parser.add_argument("--eval-samples", type=int, default=5, help="Number of samples to evaluate per run")

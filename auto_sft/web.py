@@ -113,7 +113,7 @@ DEFAULT_SETTINGS = {
     "hf_model_name": "",
     "eval_api_key": "",
     "eval_api_base": "https://openrouter.ai/api/v1",
-    "eval_model": "anthropic/claude-3-haiku",
+    "eval_model": "anthropic/claude-haiku-4.5",
     "eval_samples": 5,
     "early_stop_runs": 12,
     "early_stop_hours": 1.0,
@@ -709,7 +709,7 @@ def create_app(runs_dir: str = "runs", config_dir: str = "config") -> FastAPI:
             return override if (override is not None and str(override).strip()) else settings.get(key, default)
 
         eval_criteria = _pick(body.eval_criteria, "eval_criteria", "conversational")
-        eval_model    = _pick(body.eval_model, "eval_model", "anthropic/claude-3-haiku")
+        eval_model    = _pick(body.eval_model, "eval_model", "anthropic/claude-haiku-4.5")
         train_data    = _pick(body.train_data, "train_data", "")
         # For the API key, an explicit form value wins; otherwise fall back to
         # saved settings, then the environment — through the same resolver the
@@ -1168,7 +1168,7 @@ async def run_training(settings: dict, session_id: str, runs_path: Path, trainin
             "--max-hours", str(settings["max_hours"]),
             "--seed", str(settings["seed"]),
             "--eval-criteria", settings.get("eval_criteria", "conversational"),
-            "--eval-model", settings.get("eval_model", "anthropic/claude-3-haiku"),
+            "--eval-model", settings.get("eval_model", "anthropic/claude-haiku-4.5"),
             "--eval-samples", str(int(settings.get("eval_samples", 5))),
             "--early-stop-runs", str(int(settings.get("early_stop_runs", 12))),
             "--early-stop-hours", str(float(settings.get("early_stop_hours", 1.0))),

@@ -30,6 +30,13 @@ JUDGE_BASE_ENV_VARS = ("AUTO_SFT_EVAL_API_BASE", "OPENAI_BASE_URL")
 
 DEFAULT_JUDGE_BASE = "https://api.openai.com/v1"
 
+# The judge model is configured, not discovered: the web UI writes it to
+# settings.json ("eval_model") and the CLI takes --eval-model. This constant is
+# the single fallback for neither being set — every other module referencing a
+# judge model imports it rather than repeating a literal, so there is one place
+# to change when the default should move.
+DEFAULT_JUDGE_MODEL = "gpt-5.5"
+
 
 def mask_secret(value: Optional[str]) -> str:
     """A key rendered safe to print: enough to identify, too little to use."""
@@ -488,7 +495,7 @@ class EvalConfig:
     """Evaluation configuration."""
     base_url: str
     api_key: Optional[str] = None
-    model: str = "gpt-4o-mini"
+    model: str = DEFAULT_JUDGE_MODEL
     criteria: str = "conversational"
     num_samples: int = 5
     # Generous default: local judges (esp. "thinking" models) can take minutes

@@ -23,6 +23,8 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from typing import List, Optional
 
+from auto_sft.eval import DEFAULT_JUDGE_MODEL
+
 
 @dataclass
 class BuilderConfig:
@@ -38,6 +40,11 @@ class BuilderConfig:
     data_gen_enabled: bool = True
     data_gen_api_url: str = "http://10.0.0.150:8910"
     max_generated_samples: int = 200
+
+    # Judge model for keyword extraction and gap analysis. Same knob as the
+    # search's --eval-model / settings.json "eval_model"; blank is not allowed
+    # here, so it falls back to the one shared default.
+    eval_model: str = DEFAULT_JUDGE_MODEL
 
 
 @dataclass
@@ -174,7 +181,7 @@ class DatasetBuilder:
             evaluator = Evaluator(EvalConfig(
                 base_url=api_base,
                 api_key=api_key or "",
-                model="gpt-4o-mini"
+                model=self.config.eval_model
             ))
             
             prompt = f"""Extract 3-5 domain keywords from this task description. 
@@ -299,9 +306,9 @@ Example format: ["keyword1", "keyword2"]"""
             api_key = os.environ.get("OPENAI_API_KEY")
             
             evaluator = Evaluator(EvalConfig(
-                base_url=api_base, 
+                base_url=api_base,
                 api_key=api_key or "",
-                model="gpt-4o-mini"
+                model=self.config.eval_model
             ))
             
             prompt = f"""Analyze these datasets against the target task and identify capability gaps:

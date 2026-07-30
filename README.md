@@ -169,7 +169,7 @@ fallback to a different provider.
 | `--eval-mode` | lm-judge | `lm-judge` (LLM scoring) or `lm-eval` (standardized benchmarks, experimental, **CLI-only** — not yet exposed in the web UI) |
 | `--eval-criteria` | conversational | Criteria template name, or a custom prompt string |
 | `--custom-criterion` | (none) | Path to a file with a custom scoring criterion (skips adaptive rubric generation) |
-| `--eval-model` | gpt-4o-mini | Model used for judge scoring (the web UI defaults to `anthropic/claude-3-haiku` instead) |
+| `--eval-model` | gpt-5.5 | Model used for judge scoring. The web UI reads `eval_model` from `config/settings.json` (Settings page); there is no environment variable for the model |
 | `--eval-api-base` | $AUTO_SFT_EVAL_API_BASE, then $OPENAI_BASE_URL | Judge API endpoint |
 | `--eval-api-key` | $AUTO_SFT_EVAL_API_KEY, then $OPENAI_API_KEY | Judge API key |
 | `--eval-samples` | 5 | Samples evaluated per run |
