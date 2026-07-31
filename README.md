@@ -299,6 +299,71 @@ format has no system slot.
 more than 10% of a file is skipped, the log says so loudly (usually a sign the
 format isn't what you think it is). A file where *nothing* is readable raises.
 
+## Supported Model Architectures
+
+There is no allowlist — models load through `AutoModelForCausalLM` (or Unsloth's
+`FastLanguageModel`), so compatibility comes down to one thing: whether the
+model's layers use the **Llama-style projection names** that the LoRA target
+modules reference (see [Parameter Search Space](#parameter-search-space)):
+
+```
+q_proj, k_proj, v_proj, o_proj          # attention
+gate_proj, up_proj, down_proj           # MLP
+```
+
+Any architecture using those names works. Architectures that fuse or rename them
+do not.
+
+### Fully supported
+
+| Family | Notes |
+|---|---|
+| **Llama** (incl. Llama 3.x) | The reference naming; best-tested path |
+| **Qwen2 / Qwen3** | Default base model is Qwen2.5 |
+| **Mistral** | |
+| **Gemma / Gemma 2 / Gemma 3** | |
+| **SmolLM / SmolLM2** | `model_type: llama` — Llama under the hood |
+| **SmolLM3** | Own architecture, standard naming |
+| **OLMo / OLMo 2 / OLMo 3 / OLMo Hybrid** | Allen AI |
+| **Tülu 3** | `model_type: llama` (post-trained Llama 3.1) |
+
+Small models (SmolLM at 135M–1.7B, Qwen2.5-0.5B) suit the search especially
+well — runs are cheap enough to afford a high `--max-runs` and actually explore
+the space instead of sampling it thinly.
+
+### Works, with caveats
+
+| Family | Caveat |
+|---|---|
+| **OLMoE / Flex-OLMo** (MoE) | Standard names are present, but `gate_proj`/`up_proj`/`down_proj` live inside *every expert*. The all-MLP target preset therefore produces a far larger adapter than the same config on a dense model — watch VRAM headroom. The tie-break's adapter-cost heuristic (rank × module count) doesn't account for expert multiplication, so it under-estimates MoE cost. |
+| **Phi** (phi-1 / phi-2) | Has `q/k/v_proj` but no `o_proj` or MLP projections. Presets still match partially, so runs succeed — but train a smaller adapter than the config implies (see below). |
+| **Starcoder2** | Attention projections only; the all-MLP preset partially applies. |
+
+### Not supported
+
+| Family | Why |
+|---|---|
+| **Phi-3** | Fuses attention into `qkv_proj` and MLP into `gate_up_proj` — matches nothing, so **every run in the search fails** |
+| **Falcon** | `query_key_value` |
+| **GPT-NeoX** | `query_key_value` |
+| **MPT** | `Wqkv` — two of the three target presets match nothing and crash, the third partially works, so a search fails intermittently |
+
+### Two failure modes worth knowing
+
+**A total mismatch is loud.** PEFT raises `ValueError: Target modules {...} not
+found in the base model` when *none* of the targets match. On an unsupported
+architecture every run fails this way, immediately.
+
+**A partial mismatch is silent.** PEFT only errors when nothing matches, so an
+architecture missing *some* of the names (Phi, Starcoder2) trains an adapter over
+only the modules it found. The run succeeds and its score is real, but it isn't
+testing the configuration the search believes it is — worth knowing before
+comparing those results against a fully-supported model.
+
+Supporting a fused-projection architecture like Phi-3 would mean making the
+target modules architecture-aware rather than a fixed list; that's a feature, not
+a configuration change.
+
 ## Web UI
 
 ```bash
