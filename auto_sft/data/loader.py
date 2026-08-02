@@ -308,9 +308,9 @@ def load_hf_dataset(
         try:
             dataset = load_dataset(name, **load_kwargs)
         except ValueError as ve:
-            # Dataset requires a config — auto-pick the first available one
             err_str = str(ve)
             if "Config name is missing" in err_str or "pick one among" in err_str:
+                # Dataset requires a config — auto-pick the first available one
                 configs = list_hf_subsets(name)
                 if configs:
                     print(f"[data] Dataset requires a subset; auto-selecting '{configs[0]}' "
@@ -320,6 +320,20 @@ def load_hf_dataset(
                     dataset = load_dataset(name, **load_kwargs)
                 else:
                     raise
+            elif "BuilderConfig" in err_str and "not found" in err_str:
+                # The requested subset doesn't belong to this dataset — usually a
+                # subset left over from a dataset that was configured earlier. If
+                # this one has nothing to choose between, the subset is simply
+                # meaningless here: say so and load the default rather than dying.
+                configs = list_hf_subsets(name)
+                if configs:
+                    raise ValueError(
+                        f"Subset '{config_name}' does not exist in '{name}'. "
+                        f"Available: {', '.join(configs)}") from ve
+                print(f"[data] WARNING: ignoring subset '{config_name}' — '{name}' has no "
+                      f"subsets to choose from. Loading its default.")
+                load_kwargs.pop("name", None)
+                dataset = load_dataset(name, **load_kwargs)
             else:
                 raise
 

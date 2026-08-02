@@ -1241,6 +1241,13 @@
                     settings[key] = value;
                 }
             }
+            // A disabled <select> is left out of FormData entirely, and the server
+            // merges what it receives — so a subset belonging to a previously
+            // configured dataset would survive every save, invisibly, and then be
+            // passed to `load_dataset` at launch. Send it explicitly so switching
+            // to a dataset without subsets actually clears it.
+            settings['train_subset'] = form.elements['train_subset'].value || '';
+
             // Checkboxes only appear in FormData when checked; handle the unchecked case
             settings['auto_finetune'] = form.elements['auto_finetune'].checked;
             settings['finetune_early_stop'] = form.elements['finetune_early_stop'].checked;
